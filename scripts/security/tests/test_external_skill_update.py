@@ -41,8 +41,13 @@ def source(commit: str, files: dict[str, bytes]) -> dict:
 
 
 def receipt_and_review() -> tuple[dict, dict, dict]:
-    baseline_source = source(BASE_COMMIT, BASE_FILES)
-    receipt, _manifest = intake.build_receipt(baseline_source, BASE_FILES, scan_fn=lambda _root, today=None: ([], []))
+    return receipt_and_review_for(BASE_FILES)
+
+
+def receipt_and_review_for(files: dict[str, bytes]) -> tuple[dict, dict, dict]:
+    """Build a fresh, correctly bound intake receipt/review for exact fixture bytes."""
+    baseline_source = source(BASE_COMMIT, files)
+    receipt, _manifest = intake.build_receipt(baseline_source, files, scan_fn=lambda _root, today=None: ([], []))
     receipt["license_decision"] = "APPROVED"
     review = {
         "schema_version": 1,
@@ -111,6 +116,104 @@ def build_report(*, candidate_files: dict[str, bytes] | None = None, registry: d
 
 
 class ExternalSkillUpdateTests(unittest.TestCase):
+    def test_valid_declarations_preserve_canonical_digest_and_merge_is_blocked(self) -> None:
+        for declaration in ('allowed-tools: [Read]', 'tools: [Search]',
+                            'allowed-tools: [Read]\ntools: [Search]', '"allowed-tools": [Read]'):
+            with self.subTest(declaration=declaration):
+                raw = f'---\nname: demo\n{declaration}\n---\n# Demo\n'.encode()
+                parsed, errors = update._normalized_tool_declarations({'SKILL.md': raw})
+                expected = {k: v for k, v in yaml.safe_load(declaration).items()}
+                canonical = json.dumps(expected, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+                self.assertEqual([], errors)
+                self.assertEqual(sha(canonical), parsed['SKILL.md']['sha256'])
+        parsed, errors = update._normalized_tool_declarations({'SKILL.md': b'---\n<<: {tools: [Read]}\nname: demo\n---\n'})
+        self.assertEqual({}, parsed)
+        self.assertTrue(errors)
+
+    def test_duplicate_error_redacts_values_and_cli_blocks(self) -> None:
+        sentinel = 'SENTINEL_PRIVATE_619'
+        candidate = {**BASE_FILES, 'SKILL.md': f'---\nname: demo\nallowed-tools: {sentinel}\nallowed-tools: Read\n---\n'.encode()}
+        receipt, review, baseline_source = receipt_and_review()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name, value in (('receipt.json', json.dumps(receipt)), ('review.json', json.dumps(review)),
+                                ('registry.yaml', yaml.safe_dump(registry_for(receipt)))):
+                (root / name).write_text(value, encoding='utf-8')
+            class StdoutBuffer:
+                def __init__(self):
+                    self.buffer = io.BytesIO()
+            output, stderr = StdoutBuffer(), io.StringIO()
+            with patch.object(update.intake, 'fetch_github_source_with_modes', side_effect=[
+                (baseline_source, BASE_FILES, {path: 0o644 for path in BASE_FILES}),
+                (source(CANDIDATE_COMMIT, candidate), candidate, {path: 0o644 for path in candidate}),
+            ]), patch.object(sys, 'stdout', output), patch.object(sys, 'stderr', stderr):
+                code = update.main(['--baseline-receipt', str(root / 'receipt.json'), '--baseline-review', str(root / 'review.json'),
+                                    '--candidate-repository', REPO, '--candidate-commit', CANDIDATE_COMMIT, '--registry', str(root / 'registry.yaml')])
+            rendered = output.buffer.getvalue().decode()
+            report = json.loads(rendered)
+            Draft202012Validator(json.loads(update.REPORT_SCHEMA.read_text()), format_checker=FormatChecker()).validate(report)
+            self.assertEqual(2, code)
+            self.assertEqual('BLOCKED', report['status'])
+            self.assertEqual('UNKNOWN', report['permission_changes']['candidate_status'])
+            self.assertIn('TOOL_PERMISSION_PARSE_UNKNOWN', report['blockers'])
+            self.assertEqual('NOT_AUTHORIZED', report['authorization_state'])
+            self.assertNotIn(sentinel, rendered + stderr.getvalue())
+
+    def test_duplicate_yaml_tool_declarations_fail_closed(self) -> None:
+        duplicate_frontmatters = {
+            "allowed-tools last value hides Shell": "allowed-tools: Shell\nallowed-tools: Read",
+            "duplicate tools": "tools: [Shell]\ntools: [Read]",
+            "quoted equivalent key": 'allowed-tools: Shell\n"allowed-tools": Read',
+            "identical duplicate values": "allowed-tools: Read\nallowed-tools: Read",
+            "flow mapping": "{name: demo-skill, description: fixture, allowed-tools: Shell, allowed-tools: Read}",
+            "inline merge collision": "name: demo-skill\ndescription: fixture\n<<: {allowed-tools: Shell}\nallowed-tools: Read",
+        }
+        for label, frontmatter in duplicate_frontmatters.items():
+            with self.subTest(case=label):
+                skill = f"---\nname: demo-skill\ndescription: Synthetic fixture\n{frontmatter}\n---\n# Demo\n".encode()
+                # Flow mappings contain their own top-level keys, so exercise them as
+                # the complete YAML document rather than nesting them under metadata.
+                if label == "flow mapping":
+                    skill = f"---\n{frontmatter}\n---\n# Demo\n".encode()
+                files = {**BASE_FILES, "SKILL.md": skill}
+                report = build_report(candidate_files=files)
+                self.assertEqual("UNKNOWN", report["permission_changes"]["candidate_status"])
+                self.assertIn("TOOL_PERMISSION_PARSE_UNKNOWN", report["blockers"])
+                self.assertEqual("BLOCKED", report["status"])
+                self.assertEqual("NOT_AUTHORIZED", report["authorization_state"])
+                self.assertEqual("REVIEW_REQUIRED", report["comparison_status"])
+
+    def test_ambiguous_bound_baseline_is_unknown_and_blocks_even_when_candidate_is_clean(self) -> None:
+        ambiguous = {
+            **BASE_FILES,
+            "SKILL.md": b"---\nname: demo-skill\ndescription: Synthetic fixture\nallowed-tools: Shell\nallowed-tools: Read\n---\n# Demo\n",
+        }
+        receipt, review, baseline_source = receipt_and_review_for(ambiguous)
+        candidate_files = BASE_FILES
+        candidate_source = source(CANDIDATE_COMMIT, candidate_files)
+        report = update.build_update_report(
+            baseline_receipt=receipt, baseline_review=review, baseline_source=baseline_source,
+            baseline_files=ambiguous, baseline_modes={path: 0o644 for path in ambiguous},
+            candidate_source=candidate_source, candidate_files=candidate_files,
+            candidate_modes={path: 0o644 for path in candidate_files}, registry=registry_for(receipt),
+        )
+        self.assertEqual("UNKNOWN", report["permission_changes"]["baseline_status"])
+        self.assertEqual("KNOWN", report["permission_changes"]["candidate_status"])
+        self.assertIn("TOOL_PERMISSION_PARSE_UNKNOWN", report["blockers"])
+        self.assertEqual("BLOCKED", report["status"])
+        self.assertEqual("NOT_AUTHORIZED", report["authorization_state"])
+        self.assertEqual("REVIEW_REQUIRED", report["comparison_status"])
+
+        identical = update.build_update_report(
+            baseline_receipt=receipt, baseline_review=review, baseline_source=baseline_source,
+            baseline_files=ambiguous, baseline_modes={path: 0o644 for path in ambiguous},
+            candidate_source=baseline_source, candidate_files=ambiguous,
+            candidate_modes={path: 0o644 for path in ambiguous}, registry=registry_for(receipt),
+        )
+        self.assertEqual('UNCHANGED', identical['comparison_status'])
+        self.assertEqual('BLOCKED', identical['status'])
+        self.assertEqual('NOT_AUTHORIZED', identical['authorization_state'])
+
     def test_exact_accepted_pin_is_unchanged_only_when_receipt_and_inventory_match(self) -> None:
         receipt, review, baseline_source = receipt_and_review()
         report = update.build_update_report(
