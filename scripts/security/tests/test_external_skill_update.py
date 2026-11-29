@@ -418,6 +418,39 @@ class ExternalSkillUpdateTests(unittest.TestCase):
             self.assertEqual("REVIEW_REQUIRED", report["comparison_status"])
             self.assertEqual(CANDIDATE_COMMIT, report["candidate"]["commit"])
 
+    def test_cli_same_pin_inventory_mismatch_emits_blocked_report(self) -> None:
+        receipt, review, baseline_source = receipt_and_review()
+        candidate_files = {**BASE_FILES, "LICENSE": b"Changed license bytes\n"}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            receipt_path, review_path, registry_path = root / "receipt.json", root / "review.json", root / "registry.yaml"
+            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+            review_path.write_text(json.dumps(review), encoding="utf-8")
+            registry_path.write_text(yaml.safe_dump(registry_for(receipt)), encoding="utf-8")
+
+            class StdoutBuffer:
+                def __init__(self) -> None:
+                    self.buffer = io.BytesIO()
+
+            output = StdoutBuffer()
+            with patch.object(update.intake, "fetch_github_source_with_modes", side_effect=[
+                (baseline_source, BASE_FILES, {path: 0o644 for path in BASE_FILES}),
+                (baseline_source, candidate_files, {path: 0o644 for path in candidate_files}),
+            ]), patch.object(sys, "stdout", output):
+                status = update.main([
+                    "--baseline-receipt", str(receipt_path), "--baseline-review", str(review_path),
+                    "--candidate-repository", REPO, "--candidate-commit", BASE_COMMIT,
+                    "--registry", str(registry_path),
+                ])
+            self.assertEqual(2, status)
+            report = json.loads(output.buffer.getvalue())
+            Draft202012Validator(json.loads(update.REPORT_SCHEMA.read_text(encoding="utf-8")), format_checker=FormatChecker()).validate(report)
+            self.assertEqual("BLOCKED", report["status"])
+            self.assertEqual("BLOCKED", report["comparison_status"])
+            self.assertIn("CANDIDATE_DIGEST_MISMATCH", report["blockers"])
+            self.assertEqual("UNKNOWN", report["permission_changes"]["candidate_status"])
+            self.assertEqual("NOT_AUTHORIZED", report["authorization_state"])
+
     def test_cli_fetch_failure_emits_blocked_report_for_requested_candidate(self) -> None:
         receipt, review, baseline_source = receipt_and_review()
         registry = registry_for(receipt)
