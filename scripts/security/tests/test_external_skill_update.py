@@ -116,6 +116,64 @@ def build_report(*, candidate_files: dict[str, bytes] | None = None, registry: d
 
 
 class ExternalSkillUpdateTests(unittest.TestCase):
+    def test_same_pin_changed_inventory_blocks_unknown_comparison(self) -> None:
+        """U1-PIN-01: unchanged identity cannot authorize different source bytes."""
+        files = {**BASE_FILES, "LICENSE": b"Changed license bytes\n"}
+        report = build_report(candidate_files=files, candidate_commit=BASE_COMMIT)
+        self.assertEqual("BLOCKED", report["status"])
+        self.assertEqual("BLOCKED", report["comparison_status"])
+        self.assertIn("CANDIDATE_DIGEST_MISMATCH", report["blockers"])
+        self.assertEqual("UNKNOWN", report["permission_changes"]["candidate_status"])
+        self.assertEqual("UNKNOWN", report["executable_mode"]["status"])
+        self.assertEqual("NOT_AUTHORIZED", report["authorization_state"])
+        Draft202012Validator(json.loads(update.REPORT_SCHEMA.read_text(encoding="utf-8")), format_checker=FormatChecker()).validate(report)
+
+    def test_same_pin_changed_archive_digest_blocks_even_with_identical_files(self) -> None:
+        """U1-PIN-02: archive drift may be repackaging; still require fresh review."""
+        receipt, review, baseline_source = receipt_and_review()
+        candidate_source = {**baseline_source, "source_digest": sha(b"repacked archive")}
+        modes = {path: 0o644 for path in BASE_FILES}
+        report = update.build_update_report(
+            baseline_receipt=receipt, baseline_review=review, baseline_source=baseline_source,
+            baseline_files=BASE_FILES, baseline_modes=modes, candidate_source=candidate_source,
+            candidate_files=BASE_FILES, candidate_modes=modes, registry=registry_for(receipt),
+        )
+        self.assertEqual("BLOCKED", report["status"])
+        self.assertEqual("BLOCKED", report["comparison_status"])
+        self.assertIn("CANDIDATE_DIGEST_MISMATCH", report["blockers"])
+        self.assertEqual("NOT_AUTHORIZED", report["authorization_state"])
+        Draft202012Validator(json.loads(update.REPORT_SCHEMA.read_text(encoding="utf-8")), format_checker=FormatChecker()).validate(report)
+
+    def test_same_pin_repository_case_variant_is_not_a_new_source(self) -> None:
+        """U1-PIN-03: GitHub repository casing cannot bypass the mismatch check."""
+        receipt, review, baseline_source = receipt_and_review()
+        files = {**BASE_FILES, "LICENSE": b"Changed license bytes\n"}
+        candidate_source = {**baseline_source, "repository": REPO.upper()}
+        modes = {path: 0o644 for path in BASE_FILES}
+        report = update.build_update_report(
+            baseline_receipt=receipt, baseline_review=review, baseline_source=baseline_source,
+            baseline_files=BASE_FILES, baseline_modes=modes, candidate_source=candidate_source,
+            candidate_files=files, candidate_modes=modes, registry=registry_for(receipt),
+        )
+        self.assertEqual("BLOCKED", report["status"])
+        self.assertIn("CANDIDATE_DIGEST_MISMATCH", report["blockers"])
+
+    def test_same_commit_different_subdir_remains_review_candidate(self) -> None:
+        """U1-PIN-04: a different path is a new pin, not an integrity mismatch."""
+        receipt, review, baseline_source = receipt_and_review()
+        candidate_source = {**baseline_source, "subdir": "skills/other"}
+        files = {**BASE_FILES, "LICENSE": b"Changed license bytes\n"}
+        modes = {path: 0o644 for path in BASE_FILES}
+        report = update.build_update_report(
+            baseline_receipt=receipt, baseline_review=review, baseline_source=baseline_source,
+            baseline_files=BASE_FILES, baseline_modes=modes, candidate_source=candidate_source,
+            candidate_files=files, candidate_modes=modes, registry=registry_for(receipt),
+        )
+        self.assertEqual("NOT_READY", report["status"])
+        self.assertEqual("REVIEW_REQUIRED", report["comparison_status"])
+        self.assertNotIn("CANDIDATE_DIGEST_MISMATCH", report["blockers"])
+        self.assertEqual("NOT_AUTHORIZED", report["authorization_state"])
+
     def test_valid_declarations_preserve_canonical_digest_and_merge_is_blocked(self) -> None:
         for declaration in ('allowed-tools: [Read]', 'tools: [Search]',
                             'allowed-tools: [Read]\ntools: [Search]', '"allowed-tools": [Read]'):
@@ -359,6 +417,39 @@ class ExternalSkillUpdateTests(unittest.TestCase):
             report = json.loads(output.buffer.getvalue())
             self.assertEqual("REVIEW_REQUIRED", report["comparison_status"])
             self.assertEqual(CANDIDATE_COMMIT, report["candidate"]["commit"])
+
+    def test_cli_same_pin_inventory_mismatch_emits_blocked_report(self) -> None:
+        receipt, review, baseline_source = receipt_and_review()
+        candidate_files = {**BASE_FILES, "LICENSE": b"Changed license bytes\n"}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            receipt_path, review_path, registry_path = root / "receipt.json", root / "review.json", root / "registry.yaml"
+            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+            review_path.write_text(json.dumps(review), encoding="utf-8")
+            registry_path.write_text(yaml.safe_dump(registry_for(receipt)), encoding="utf-8")
+
+            class StdoutBuffer:
+                def __init__(self) -> None:
+                    self.buffer = io.BytesIO()
+
+            output = StdoutBuffer()
+            with patch.object(update.intake, "fetch_github_source_with_modes", side_effect=[
+                (baseline_source, BASE_FILES, {path: 0o644 for path in BASE_FILES}),
+                (baseline_source, candidate_files, {path: 0o644 for path in candidate_files}),
+            ]), patch.object(sys, "stdout", output):
+                status = update.main([
+                    "--baseline-receipt", str(receipt_path), "--baseline-review", str(review_path),
+                    "--candidate-repository", REPO, "--candidate-commit", BASE_COMMIT,
+                    "--registry", str(registry_path),
+                ])
+            self.assertEqual(2, status)
+            report = json.loads(output.buffer.getvalue())
+            Draft202012Validator(json.loads(update.REPORT_SCHEMA.read_text(encoding="utf-8")), format_checker=FormatChecker()).validate(report)
+            self.assertEqual("BLOCKED", report["status"])
+            self.assertEqual("BLOCKED", report["comparison_status"])
+            self.assertIn("CANDIDATE_DIGEST_MISMATCH", report["blockers"])
+            self.assertEqual("UNKNOWN", report["permission_changes"]["candidate_status"])
+            self.assertEqual("NOT_AUTHORIZED", report["authorization_state"])
 
     def test_cli_fetch_failure_emits_blocked_report_for_requested_candidate(self) -> None:
         receipt, review, baseline_source = receipt_and_review()

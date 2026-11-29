@@ -380,60 +380,87 @@ def build_update_report(
             "source_digest": candidate_source.get("source_digest"),
             "inventory_sha256": candidate_inventory,
         }
-        exact_pin = all(candidate.get(key) == baseline_source.get(key) for key in ("repository", "commit", "subdir"))
+        exact_pin = (
+            candidate_repository.casefold() == baseline_source["repository"].casefold()
+            and candidate_commit == baseline_source["commit"]
+            and candidate_subdir == baseline_source.get("subdir")
+        )
         unchanged = exact_pin and candidate_inventory == baseline_inventory and candidate_source.get("source_digest") == baseline_source.get("source_digest")
-        comparison = "UNCHANGED" if unchanged else "REVIEW_REQUIRED"
-        changes = _file_changes(baseline_files, candidate_files)
-        base_permissions, base_permission_errors = _normalized_tool_declarations(baseline_files)
-        new_permissions, new_permission_errors = _normalized_tool_declarations(candidate_files)
-        permission_paths = sorted(path for path in base_permissions.keys() | new_permissions.keys() if base_permissions.get(path) != new_permissions.get(path))
-        permission_changes = {
-            "changed_paths": permission_paths,
-            "before": [{"path": path, "sha256": base_permissions[path]["sha256"]} for path in sorted(base_permissions)],
-            "after": [{"path": path, "sha256": new_permissions[path]["sha256"]} for path in sorted(new_permissions)],
-            "baseline_status": "UNKNOWN" if base_permission_errors else "KNOWN",
-            "candidate_status": "UNKNOWN" if new_permission_errors else "KNOWN",
-            "errors": [error[:200] for error in (base_permission_errors + new_permission_errors)[:20]],
-        }
-        if base_permission_errors or new_permission_errors:
-            blockers.append("TOOL_PERMISSION_PARSE_UNKNOWN")
-        excluded = {"SKILL.md", "README.md"}
-        def is_resource(path: str) -> bool:
-            name = PurePosixPath(path).name
-            return name not in excluded and name.casefold() not in LICENSE_NAMES
-        resource_changes = {
-            key: [row for row in values if is_resource(row["path"])]
-            for key, values in changes.items()
-        }
-        old_markers, new_markers = _deprecation_counts(baseline_files), _deprecation_counts(candidate_files)
-        deprecations = [
-            {"path": path, "before": old_markers.get(path, {}), "after": new_markers.get(path, {})}
-            for path in sorted(old_markers.keys() | new_markers.keys())
-            if old_markers.get(path, {}) != new_markers.get(path, {})
-        ]
-        base_mode_map = baseline_modes or {}
-        new_mode_map = candidate_modes or {}
-        mode_unknown = any(base_mode_map.get(path) is None for path in baseline_files) or any(new_mode_map.get(path) is None for path in candidate_files)
-        common_mode_paths = base_mode_map.keys() & new_mode_map.keys()
-        mode_changes = {
-            "status": "UNKNOWN" if mode_unknown else "COMPLETE",
-            "added": [
-                {"path": path, "mode": new_mode_map[path], "executable": bool(new_mode_map[path] & 0o111) if new_mode_map[path] is not None else None}
-                for path in sorted(new_mode_map.keys() - base_mode_map.keys())
-            ],
-            "removed": [
-                {"path": path, "mode": base_mode_map[path], "executable": bool(base_mode_map[path] & 0o111) if base_mode_map[path] is not None else None}
-                for path in sorted(base_mode_map.keys() - new_mode_map.keys())
-            ],
-            "changed": [
-                {"path": path, "before_mode": base_mode_map[path], "after_mode": new_mode_map[path], "before_executable": bool(base_mode_map[path] & 0o111), "after_executable": bool(new_mode_map[path] & 0o111)}
-                for path in sorted(common_mode_paths)
-                if base_mode_map[path] is not None and new_mode_map[path] is not None and base_mode_map[path] != new_mode_map[path]
-            ],
-        }
-        if mode_unknown:
-            blockers.append("EXECUTABLE_MODE_UNKNOWN")
-        license = _license_diff(baseline_files, candidate_files, baseline_review["license_decision"], unchanged)
+        if exact_pin and not unchanged:
+            # A raw archive can change through provider repackaging. Do not
+            # infer the content of an unverified candidate from that mismatch.
+            comparison = "BLOCKED"
+            blockers.append("CANDIDATE_DIGEST_MISMATCH")
+            changes = {"added": [], "removed": [], "changed": []}
+            resource_changes = {"added": [], "removed": [], "changed": []}
+            base_permissions, base_permission_errors = _normalized_tool_declarations(baseline_files)
+            permission_changes = {
+                "changed_paths": [],
+                "before": [{"path": path, "sha256": base_permissions[path]["sha256"]} for path in sorted(base_permissions)],
+                "after": [],
+                "baseline_status": "UNKNOWN" if base_permission_errors else "KNOWN",
+                "candidate_status": "UNKNOWN",
+                "errors": [error[:200] for error in base_permission_errors[:20]],
+            }
+            if base_permission_errors:
+                blockers.append("TOOL_PERMISSION_PARSE_UNKNOWN")
+            license = _license_diff(baseline_files, {}, baseline_review["license_decision"], False)
+            license.update({"after": [], "added": [], "removed": [], "changed": [], "decision": "UNKNOWN"})
+            deprecations = []
+            mode_changes = {"status": "UNKNOWN", "added": [], "removed": [], "changed": []}
+        else:
+            comparison = "UNCHANGED" if unchanged else "REVIEW_REQUIRED"
+            changes = _file_changes(baseline_files, candidate_files)
+            base_permissions, base_permission_errors = _normalized_tool_declarations(baseline_files)
+            new_permissions, new_permission_errors = _normalized_tool_declarations(candidate_files)
+            permission_paths = sorted(path for path in base_permissions.keys() | new_permissions.keys() if base_permissions.get(path) != new_permissions.get(path))
+            permission_changes = {
+                "changed_paths": permission_paths,
+                "before": [{"path": path, "sha256": base_permissions[path]["sha256"]} for path in sorted(base_permissions)],
+                "after": [{"path": path, "sha256": new_permissions[path]["sha256"]} for path in sorted(new_permissions)],
+                "baseline_status": "UNKNOWN" if base_permission_errors else "KNOWN",
+                "candidate_status": "UNKNOWN" if new_permission_errors else "KNOWN",
+                "errors": [error[:200] for error in (base_permission_errors + new_permission_errors)[:20]],
+            }
+            if base_permission_errors or new_permission_errors:
+                blockers.append("TOOL_PERMISSION_PARSE_UNKNOWN")
+            excluded = {"SKILL.md", "README.md"}
+            def is_resource(path: str) -> bool:
+                name = PurePosixPath(path).name
+                return name not in excluded and name.casefold() not in LICENSE_NAMES
+            resource_changes = {
+                key: [row for row in values if is_resource(row["path"])]
+                for key, values in changes.items()
+            }
+            old_markers, new_markers = _deprecation_counts(baseline_files), _deprecation_counts(candidate_files)
+            deprecations = [
+                {"path": path, "before": old_markers.get(path, {}), "after": new_markers.get(path, {})}
+                for path in sorted(old_markers.keys() | new_markers.keys())
+                if old_markers.get(path, {}) != new_markers.get(path, {})
+            ]
+            base_mode_map = baseline_modes or {}
+            new_mode_map = candidate_modes or {}
+            mode_unknown = any(base_mode_map.get(path) is None for path in baseline_files) or any(new_mode_map.get(path) is None for path in candidate_files)
+            common_mode_paths = base_mode_map.keys() & new_mode_map.keys()
+            mode_changes = {
+                "status": "UNKNOWN" if mode_unknown else "COMPLETE",
+                "added": [
+                    {"path": path, "mode": new_mode_map[path], "executable": bool(new_mode_map[path] & 0o111) if new_mode_map[path] is not None else None}
+                    for path in sorted(new_mode_map.keys() - base_mode_map.keys())
+                ],
+                "removed": [
+                    {"path": path, "mode": base_mode_map[path], "executable": bool(base_mode_map[path] & 0o111) if base_mode_map[path] is not None else None}
+                    for path in sorted(base_mode_map.keys() - new_mode_map.keys())
+                ],
+                "changed": [
+                    {"path": path, "before_mode": base_mode_map[path], "after_mode": new_mode_map[path], "before_executable": bool(base_mode_map[path] & 0o111), "after_executable": bool(new_mode_map[path] & 0o111)}
+                    for path in sorted(common_mode_paths)
+                    if base_mode_map[path] is not None and new_mode_map[path] is not None and base_mode_map[path] != new_mode_map[path]
+                ],
+            }
+            if mode_unknown:
+                blockers.append("EXECUTABLE_MODE_UNKNOWN")
+            license = _license_diff(baseline_files, candidate_files, baseline_review["license_decision"], unchanged)
     readiness = "BLOCKED" if blockers else ("NOT_READY" if comparison == "REVIEW_REQUIRED" else "UNCHANGED")
     return {
         "schema_version": SCHEMA_VERSION,
