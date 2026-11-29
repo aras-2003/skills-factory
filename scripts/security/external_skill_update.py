@@ -46,6 +46,23 @@ class UpdateError(ValueError):
     """Input evidence is invalid or cannot be verified safely."""
 
 
+class _UnambiguousSafeLoader(yaml.SafeLoader):
+    """Reject ambiguous mappings and merges in untrusted frontmatter."""
+
+    def construct_mapping(self, node, deep=False):
+        keys = set()
+        for key_node, _ in node.value:
+            # YAML merge semantics can override an effective declaration. Treat
+            # even unique merges as unknown instead of inferring precedence.
+            if key_node.tag == 'tag:yaml.org,2002:merge':
+                raise ValueError('YAML merges are not accepted')
+            key = self.construct_object(key_node, deep=deep)
+            if key in keys:
+                raise ValueError('duplicate YAML mapping key')
+            keys.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -119,7 +136,7 @@ def _normalized_tool_declarations(files: dict[str, bytes]) -> tuple[dict[str, di
             if any(isinstance(token, (AliasToken, AnchorToken)) for token in yaml.scan(raw)):
                 errors.append(f"{path}: YAML aliases are not accepted")
                 continue
-            metadata = yaml.safe_load(raw)
+            metadata = yaml.load(raw, Loader=_UnambiguousSafeLoader)
         except Exception:
             errors.append(f"{path}: frontmatter could not be parsed safely")
             continue
