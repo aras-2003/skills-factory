@@ -146,18 +146,24 @@ or handoff validation. The existing handoff and candidate-scope validators check
 reported declarations and Git-visible changes; they do not enforce permissions
 or prove the full execution scope is quiescent.
 
-An independent continuation may use a separately verified committed SHA in a
-separate checkout under a bounded handoff. Treat it as read-only only as a trusted
-behavioral constraint unless the host enforces read-only access; report it as
-independent work, not resumption of the prior child. Reassigning a managed
-confined run requires trusted terminal outcomes for all admitted commands and
-verification of the complete managed execution scope, followed by exact SHA and
-scope checks. If actual host write access or complete process inventory is
-unavailable, the state remains `BLOCKED`. During rollback or suspension, keep
-the prior scope quarantined and suspend dependent resume/acceptance until those
-checks can be completed; do not automatically reuse the scope. This operational
-control is A3; the matrix's historical A1 observation concerns the pilot
-configuration and is not an enforcement claim for this rule.
+An independent continuation or acceptance from a separately verified committed
+SHA in another checkout requires a bounded handoff and trusted evidence or
+host-enforced isolation confirming that the prior process cannot access the new
+snapshot or any shared metadata it uses, including shared Git metadata. A separate
+checkout alone does not establish this. Without that proof, the state remains
+`BLOCKED`; reading from an unprotected snapshot is not acceptable acceptance
+evidence. Even with snapshot isolation, treat the continuation as read-only only
+as a trusted behavioral constraint unless the host enforces read-only access;
+report it as independent work, not resumption of the prior child. Reassigning a
+managed confined run requires trusted terminal outcomes for all admitted
+commands and verification of the complete managed execution scope, followed by
+exact SHA and scope checks. If actual host write access or complete process
+inventory is unavailable, the state remains `BLOCKED`. During rollback or
+suspension, keep the prior scope quarantined and suspend dependent
+resume/acceptance until those checks can be completed; do not automatically
+reuse the scope. This operational control is A3; the matrix's historical A1
+observation concerns the pilot configuration and is not an enforcement claim
+for this rule.
 
 ## Remediation order
 

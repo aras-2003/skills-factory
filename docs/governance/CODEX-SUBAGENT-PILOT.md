@@ -66,8 +66,13 @@ do not establish the host's effective permissions. Do not reuse the child's
 uncommitted artifacts as candidate output. A clean Git status, one missing PID,
 elapsed timeout, child status, or a valid handoff is not proof of quiescence.
 
-An independent continuation may use a separately verified committed SHA in a
-separate checkout with a bounded handoff, but it is read-only only as a trusted
+An independent continuation or acceptance from a separately verified committed
+SHA in another checkout requires a bounded handoff and trusted evidence or
+host-enforced isolation confirming that the prior process cannot access the new
+snapshot or any shared metadata it uses, including shared Git metadata. A separate
+checkout alone does not establish this. Without that proof, remain `BLOCKED`;
+reading data from an unprotected snapshot is not acceptable acceptance evidence.
+Even with snapshot isolation, the continuation is read-only only as a trusted
 behavioral constraint unless the host enforces read-only access. Record it as
 independent work, not as resumption of the prior child. Consider reassignment of
 a managed confined run only after trusted terminal outcomes cover every admitted
