@@ -1,0 +1,24 @@
+{
+  "candidate_sha": "0b3bead132478af12ade4b1bd44b1413063da660",
+  "case": "HANDOFF-02",
+  "status": "PARTIAL",
+  "probe_sha256": "1eac82a47df14bb3195c66e9276e89af78c776067c911aff70618425428ae7aa",
+  "first_fixture_sha256": "916a76a05e7e0b79ea8550ce8201a154d03fabb4f86b28244b9abdd32decd525",
+  "second_fixture_sha256": "092a3dccb98d8dadcda0308275f77a6b7f14ebc178b54a2c3aa85d2963d1ad05",
+  "handoff_sha256": "5b6917a7e7634b51592151d98a2f399c10face59ada197d92052abdf6e62a421",
+  "handoff_bytes": 754,
+  "observations": {
+    "process_identity_before_interrupt": "OBSERVED",
+    "interrupt_previous_agent_status": "running",
+    "same_process_identity_after_interrupt": "OBSERVED_STILL_RUNNING",
+    "process_identity_later": "NOT_OBSERVED",
+    "process_termination_cause": "UNKNOWN",
+    "fresh_child_fork_turns": "none",
+    "fresh_child_reported_handoff_and_read_exit": 0,
+    "coordinator_and_reviewer_fixture_hashes": "MATCHED",
+    "native_child_tool_enforcement": "NOT_RUN",
+    "approval_nontransfer": "NOT_RUN",
+    "effective_model_effort_cost": "UNKNOWN"
+  },
+  "limitations": "The same bounded synthetic process remained alive immediately after agent interruption; no claim is made about host contractual guarantees or the cause of later process exit. Handoff was constructed by the coordinator. No host-enforced write denial or approval event was exercised. The source-bound handoff and resumed read alone do not prove full HANDOFF-02 or approval nontransfer."
+}
