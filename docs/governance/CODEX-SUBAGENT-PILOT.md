@@ -54,6 +54,42 @@ Focused static verification: `python3 -m unittest discover -s tests -p 'test_del
 
 For Developer handoff acceptance, `scripts/engineering/delegation_handoff.py` offers `validate_developer_result(...)`, which validates the compact result and calls `scripts/engineering/developer_scope.py`'s `verify_candidate_scope(repo, base_sha=..., candidate_sha=..., writable_paths=..., reported_changed_paths=...)`. Supply the trusted dispatch base SHA/grants and the reported paths independently. A grant without a trailing slash names one exact file; a trailing slash grants descendants of that directory. Declared read-only paths, writable paths and reported changed paths cannot contain a complete `.git` component, irrespective of case; ordinary names such as `.github` and `.gitignore` remain valid. Revalidate pending declarations from trusted task scopes before dispatch. The verifier compares the committed Git diff with both lists and reports `PASS`, `FAIL`, or `BLOCKED`; changed symlinks and submodules fail closed. It requires the checkout HEAD to match the candidate and rejects tracked or untracked dirt. Git-ignored files are not inspected. Developer `PASS` is rejected unless scope verification also passes. This is post-execution consistency checking, not host access control, proof of task completion, or protection from concurrent mutations.
 
+## Interrupted execution and resumption
+
+`collaboration.interrupt_agent` interrupts a child turn; it does not establish that
+commands admitted by that turn, subprocesses, or other managed work have stopped.
+For every interrupted or failed child, retain and quarantine its worktree and
+block reassignment of any scope covered by actual or `UNKNOWN` host write access
+while admitted work may still be live or its execution state is `UNKNOWN`. Apply
+this hold regardless of the declared role or `writable_paths`: those declarations
+do not establish the host's effective permissions. Do not reuse the child's
+uncommitted artifacts as candidate output. A clean Git status, one missing PID,
+elapsed timeout, child status, or a valid handoff is not proof of quiescence.
+
+An independent continuation or acceptance from a separately verified committed
+SHA in another checkout requires a bounded handoff and trusted evidence or
+host-enforced isolation confirming that the prior process cannot access the new
+snapshot or any shared metadata it uses, including shared Git metadata. A separate
+checkout alone does not establish this. Without that proof, remain `BLOCKED`;
+reading data from an unprotected snapshot is not acceptable acceptance evidence.
+Even with snapshot isolation, the continuation is read-only only as a trusted
+behavioral constraint unless the host enforces read-only access. Record it as
+independent work, not as resumption of the prior child. Consider reassignment of
+a managed confined run only after trusted terminal outcomes cover every admitted
+command and the complete managed execution scope is verified, then check the
+exact SHA and granted scope. If actual host write access or a complete
+process/execution inventory is unavailable, remain `BLOCKED`; do not infer that
+the work is quiescent. Existing handoff and candidate-scope validators check
+declarations and Git-visible state; they are not runtime enforcement and do not
+prove child quiescence.
+
+This is an operational A3 resumption rule; the A1 classification above describes
+the historical project-local pilot configuration and does not classify or weaken
+this added operating control. On rollback or suspension, keep the prior scope
+quarantined and suspend dependent resumption and acceptance until execution state
+and candidate identity can be verified. Do not automatically restore or reassign
+that scope.
+
 ## New-chat smoke protocol
 
 Run against the implementation PR head in a **new Codex chat** and trusted checkout:
