@@ -133,6 +133,32 @@ ACL canary does not upgrade those gates. Continue using repository branch
 protections, PR review and explicit owner authorization for integration and
 release.
 
+### Interrupted child and writer reassignment
+
+Native `interrupt_agent` is turn-level; it does not prove that commands admitted
+by the child or their subprocesses stopped. For every interrupted or failed
+child, preserve and quarantine its worktree and block reassignment of any scope
+covered by actual or `UNKNOWN` host write access while admitted work may still be
+live or execution state is `UNKNOWN`. This applies regardless of declared role or
+`writable_paths`; those declarations do not establish effective host permissions.
+Do not infer quiescence from a single PID, timeout, child status, clean Git state,
+or handoff validation. The existing handoff and candidate-scope validators check
+reported declarations and Git-visible changes; they do not enforce permissions
+or prove the full execution scope is quiescent.
+
+An independent continuation may use a separately verified committed SHA in a
+separate checkout under a bounded handoff. Treat it as read-only only as a trusted
+behavioral constraint unless the host enforces read-only access; report it as
+independent work, not resumption of the prior child. Reassigning a managed
+confined run requires trusted terminal outcomes for all admitted commands and
+verification of the complete managed execution scope, followed by exact SHA and
+scope checks. If actual host write access or complete process inventory is
+unavailable, the state remains `BLOCKED`. During rollback or suspension, keep
+the prior scope quarantined and suspend dependent resume/acceptance until those
+checks can be completed; do not automatically reuse the scope. This operational
+control is A3; the matrix's historical A1 observation concerns the pilot
+configuration and is not an enforcement claim for this rule.
+
 ## Remediation order
 
 1. Use the host's supported permission or isolated-worktree controls to run a
