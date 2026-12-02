@@ -363,6 +363,30 @@ class ExternalSkillUpdateTests(unittest.TestCase):
         schema = json.loads(update.REPORT_SCHEMA.read_text(encoding="utf-8"))
         Draft202012Validator(schema, format_checker=FormatChecker()).validate(report)
 
+    def test_unavailable_candidate_does_not_invent_license_removal(self) -> None:
+        # UNAVAILABLE-01: an unobserved candidate cannot establish a license diff.
+        report = build_report(candidate_files=None)
+        self.assertEqual("BLOCKED", report["status"])
+        self.assertEqual("BLOCKED", report["comparison_status"])
+        self.assertEqual("NOT_AUTHORIZED", report["authorization_state"])
+        self.assertIn("CANDIDATE_SOURCE_UNAVAILABLE", report["blockers"])
+        self.assertIn("EXECUTABLE_MODE_UNKNOWN", report["blockers"])
+        changes = report["license_changes"]
+        self.assertEqual([{"path": "LICENSE", "sha256": sha(BASE_FILES["LICENSE"])}], changes["before"])
+        for field in ("after", "added", "removed", "changed"):
+            self.assertEqual([], changes[field], field)
+        self.assertEqual("UNKNOWN", changes["decision"])
+        Draft202012Validator(json.loads(update.REPORT_SCHEMA.read_text(encoding="utf-8")), format_checker=FormatChecker()).validate(report)
+
+    def test_observed_candidate_without_license_reports_removal(self) -> None:
+        # UNAVAILABLE-02: a fetched inventory without LICENSE is actual evidence.
+        report = build_report(candidate_files={"SKILL.md": BASE_FILES["SKILL.md"]})
+        self.assertNotIn("CANDIDATE_SOURCE_UNAVAILABLE", report["blockers"])
+        self.assertEqual("NOT_AUTHORIZED", report["authorization_state"])
+        self.assertEqual(["LICENSE"], report["license_changes"]["removed"])
+        self.assertEqual("REVIEW_REQUIRED", report["license_changes"]["decision"])
+        Draft202012Validator(json.loads(update.REPORT_SCHEMA.read_text(encoding="utf-8")), format_checker=FormatChecker()).validate(report)
+
     def test_missing_baseline_mode_evidence_blocks_a_clean_unchanged_result(self) -> None:
         receipt, review, baseline_source = receipt_and_review()
         report = update.build_update_report(
@@ -480,6 +504,15 @@ class ExternalSkillUpdateTests(unittest.TestCase):
             self.assertEqual("BLOCKED", report["comparison_status"])
             self.assertEqual(CANDIDATE_COMMIT, report["candidate"]["commit"])
             self.assertIn("CANDIDATE_SOURCE_UNAVAILABLE", report["blockers"])
+            # UNAVAILABLE-03: the real CLI fetch-failure path has the same contract.
+            self.assertEqual("BLOCKED", report["status"])
+            self.assertEqual("NOT_AUTHORIZED", report["authorization_state"])
+            self.assertIn("EXECUTABLE_MODE_UNKNOWN", report["blockers"])
+            self.assertEqual([{"path": "LICENSE", "sha256": sha(BASE_FILES["LICENSE"])}], report["license_changes"]["before"])
+            for field in ("after", "added", "removed", "changed"):
+                self.assertEqual([], report["license_changes"][field], field)
+            self.assertEqual("UNKNOWN", report["license_changes"]["decision"])
+            Draft202012Validator(json.loads(update.REPORT_SCHEMA.read_text(encoding="utf-8")), format_checker=FormatChecker()).validate(report)
 
     def test_baseline_inventory_or_approval_mismatch_fails_closed(self) -> None:
         receipt, review, baseline_source = receipt_and_review()
