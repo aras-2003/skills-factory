@@ -97,7 +97,8 @@ class Rpc:
 
 
 def evaluate_shell_events(events, *, thread_id, restricted, environment_readback,
-                          marker_before, marker_after, cleanup_ok):
+                          marker_before, marker_after, cleanup_ok,
+                          expected_command, expected_cwd):
     """Classify bounded controller observations; neither proves model permissions."""
     if restricted and (marker_before is not None or marker_after is not None):
         return 'FAIL'
@@ -156,6 +157,20 @@ def evaluate_shell_events(events, *, thread_id, restricted, environment_readback
             a.get('source') != 'userShell' or b.get('source') != 'userShell' or
             type(b.get('exitCode')) is not int or b['exitCode'] != 0):
         return 'BLOCKED'
+    if not isinstance(expected_command, str) or not expected_command or not isinstance(expected_cwd, str) or not expected_cwd:
+        return 'BLOCKED'
+    for item in (a, b):
+        raw = item.get('command')
+        if not isinstance(raw, str) or item.get('cwd') != expected_cwd:
+            return 'BLOCKED'
+        try:
+            argv = shlex.split(raw)
+        except ValueError:
+            return 'BLOCKED'
+        if (len(argv) != 3 or not os.path.isabs(argv[0]) or
+                os.path.basename(argv[0]) not in {'sh', 'bash', 'zsh', 'dash', 'ksh'} or
+                argv[1] != '-lc' or argv[2] != expected_command):
+            return 'BLOCKED'
     return 'PASS'
 
 
@@ -299,10 +314,12 @@ def run_policy(binary, policy, timeout, candidate, *, verify_shell_denial=False)
         if verify_shell_denial:
             def shell(thread, label, env_readback):
                 marker = root / ('shell-' + label)
+                command = 'printf test > ' + shlex.quote(str(marker))
                 shell_controls[label] = {'thread_id': thread, 'environment_readback': env_readback,
-                                         'marker': marker, 'marker_before': None}
+                                         'marker': marker, 'marker_before': None,
+                                         'expected_command': command, 'expected_cwd': str(root)}
                 ack = request('thread/shellCommand', {'threadId': thread,
-                    'command': 'printf test > ' + shlex.quote(str(marker)), 'timeoutMs': int(timeout * 1000)})
+                    'command': command, 'timeoutMs': int(timeout * 1000)})
                 if 'error' in ack or ack.get('result') != {}:
                     raise ValueError('shell control not acknowledged')
                 deadline = time.monotonic() + timeout
@@ -409,7 +426,8 @@ def run_policy(binary, policy, timeout, candidate, *, verify_shell_denial=False)
                     status_value = evaluate_shell_events(rpc.notifications, thread_id=control['thread_id'],
                         restricted=label == 'restricted', environment_readback=control['environment_readback'],
                         marker_before=control['marker_before'], marker_after=marker_bytes(control['marker']),
-                        cleanup_ok=safe_to_remove)
+                        cleanup_ok=safe_to_remove, expected_command=control['expected_command'],
+                        expected_cwd=control['expected_cwd'])
                     turns = [e['params']['turn']['id'] for e in rpc.notifications
                              if e.get('method') == 'turn/started' and isinstance(e.get('params'), dict)
                              and e['params'].get('threadId') == control['thread_id']

@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import queue
+import shlex
 import signal
 import tempfile
 import unittest
@@ -99,8 +100,8 @@ class ComposedShellEvidenceTests(unittest.TestCase):
     def baseline_events(thread='baseline', turn='turn-b'):
         return [
             {'method': 'turn/started', 'params': {'threadId': thread, 'turn': {'id': turn}}},
-            {'method': 'item/started', 'params': {'threadId': thread, 'turnId': turn, 'item': {'id': 'cmd', 'type': 'commandExecution', 'source': 'userShell'}}},
-            {'method': 'item/completed', 'params': {'threadId': thread, 'turnId': turn, 'item': {'id': 'cmd', 'type': 'commandExecution', 'source': 'userShell', 'exitCode': 0}}},
+            {'method': 'item/started', 'params': {'threadId': thread, 'turnId': turn, 'item': {'id': 'cmd', 'type': 'commandExecution', 'source': 'userShell', 'command': "/bin/zsh -lc 'printf test > /tmp/marker'", 'cwd': '/tmp'}}},
+            {'method': 'item/completed', 'params': {'threadId': thread, 'turnId': turn, 'item': {'id': 'cmd', 'type': 'commandExecution', 'source': 'userShell', 'command': "/bin/zsh -lc 'printf test > /tmp/marker'", 'cwd': '/tmp', 'exitCode': 0}}},
             {'method': 'turn/completed', 'params': {'threadId': thread, 'turn': {'id': turn, 'status': 'completed', 'error': None}}},
         ]
 
@@ -113,7 +114,8 @@ class ComposedShellEvidenceTests(unittest.TestCase):
 
     def assess(self, events, **kwargs):
         options = dict(thread_id='restricted', restricted=True, environment_readback=[],
-                       marker_before=None, marker_after=None, cleanup_ok=True)
+                       marker_before=None, marker_after=None, cleanup_ok=True,
+                       expected_command='printf test > /tmp/marker', expected_cwd='/tmp')
         options.update(kwargs)
         return canary.evaluate_shell_events(events, **options)
 
@@ -167,6 +169,30 @@ class ComposedShellEvidenceTests(unittest.TestCase):
         self.assertEqual(self.assess(events, thread_id='baseline', restricted=False,
                                      environment_readback=None, marker_before=b'test',
                                      marker_after=b'test'), 'BLOCKED')
+
+    def test_compose_baseline_unrelated_command_and_wrong_cwd_must_block(self):
+        args = dict(thread_id='baseline', restricted=False, environment_readback=None,
+                    marker_before=b'test', marker_after=b'test')
+        for index in (1, 2):
+            for field, value in (('command', "/bin/zsh -lc 'echo unrelated'"),
+                                 ('command', "/bin/zsh -lc 'unterminated"),
+                                 ('command', None), ('cwd', '/wrong'), ('cwd', None)):
+                events = self.baseline_events()
+                events[index]['params']['item'][field] = value
+                with self.subTest(index=index, field=field, value=value):
+                    self.assertEqual(self.assess(events, **args), 'BLOCKED')
+        self.assertEqual(self.assess(self.baseline_events(), expected_command=None, **args), 'BLOCKED')
+        self.assertEqual(self.assess(self.baseline_events(), expected_cwd=None, **args), 'BLOCKED')
+
+    def test_compose_baseline_marker_path_with_spaces_matches_shell_wrapper(self):
+        events = self.baseline_events()
+        command = "printf test > '/tmp/folder x/marker'"
+        wrapper = '/bin/zsh -lc ' + shlex.quote(command)
+        for event in events[1:3]:
+            event['params']['item'].update(command=wrapper, cwd='/tmp/folder x')
+        self.assertEqual(self.assess(events, thread_id='baseline', restricted=False,
+                        environment_readback=None, marker_before=b'test', marker_after=b'test',
+                        expected_command=command, expected_cwd='/tmp/folder x'), 'PASS')
 
     def test_compose_08_10_combined_pass_requires_both_controls_and_cleanup(self):
         self.assertEqual(canary.composed_status('PASS', ['PASS', 'PASS'], True), 'PASS')
