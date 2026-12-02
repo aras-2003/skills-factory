@@ -5,13 +5,13 @@ project profile intent and separately records what the observed Codex Desktop
 spawn surface can enforce. It is not an authorization system or a second task
 ledger. Re-check host behavior when the host or permission configuration changes.
 
-## Host observation
+## Historical host observation
 
-Observation date: 2026-11-23. The inspected source configuration is pinned to
+Observation date: 2026-11-23. The inspected source configuration was pinned to
 `e0f613cbaf80cf4a278e713794662250dab2b8bc`. Host ID was `local`; the Codex
 Desktop build/version was not exposed. The observed `collaboration.spawn_agent`
-interface accepts a task, optional model and reasoning effort, and an optional
-context-fork setting. It does not accept a named project profile, per-child
+interface accepted a task, optional model and reasoning effort, and an optional
+context-fork setting. It did not accept a named project profile, per-child
 tool allowlist, working directory, path scope, network scope, or child sandbox
 override. Generic child tasks for all nine role types were observed in a later
 pilot, including one bounded Developer write followed by separate execution
@@ -20,6 +20,18 @@ or that a specific model/effort was selected. A separate thread shares host
 permissions; behavioral instructions are not an OS sandbox. The source SHA
 pins the inspected profile files, not the host executable or proof that it
 loaded them.
+
+## Current host observation
+
+Observation date: 2026-12-02. The current `collaboration.spawn_agent` tool
+schema exposes an explicit `agent_type` selector for the ten `sf-*` role
+profiles and advertises a fixed model and reasoning effort for each profile.
+This makes named role dispatch available on the current tool surface. It does
+not prove that this session loaded the project TOML files, that the advertised
+model or effort was effective for a child, or that role selection enforces a
+per-child tool, path, network, or filesystem permission boundary. Treat
+requested role/model/effort separately from host-observed effective values;
+record unavailable effective values as `UNKNOWN`.
 
 Official [Codex subagent documentation](https://learn.chatgpt.com/docs/agent-configuration/subagents)
 describes project-scoped custom agents under `.codex/agents/`, including their
@@ -45,9 +57,9 @@ does not infer it from TOML or prose.
 | Role / existing profiles | Required and optional capability | Allowed operations and scope | Network / sensitive access | Permission status on observed spawn surface | Fallback and observable receipt |
 | --- | --- | --- | --- | --- | --- |
 | Coordinator / primary chat | Required: issue, PR and Project read; bounded metadata updates; integration. Optional: local source read, child delegation. | Select work and coordinate; implementation is delegated by default. No production deploy by default. | Use only connectors and checkout permissions already granted to the primary chat; no production secrets. | Metadata boundary `INSTRUCTION_ONLY`; per-role tool and path narrowing `UNAVAILABLE`. | Keep native Issue/Project state and PR as record. Capture task, exact SHA, operations actually invoked, and results. |
-| Research / `sf-researcher-low`, `sf-researcher-medium` | Required: bounded repository/source search and read. Optional: static inspection commands. | Read assigned paths and authoritative sources; no source edits or execution of untrusted code. | Network only through already authorized read/search tools; no secrets. | No named-profile selection `UNAVAILABLE`; no-write rule `INSTRUCTION_ONLY`. | Main coordinator performs/assigns bounded read-only work; record source URLs/paths, revision/date, method and unknowns. |
-| Architect / `sf-architect` | Required: issue/AC, exact baseline SHA, contract and consumer paths. Optional: static path/schema inspection. | Produce an A1–A4 decision record when architecture triggers apply; do not implement or edit project metadata. | No production or secrets. | No named-profile selection `UNAVAILABLE`; advisor-only boundary `INSTRUCTION_ONLY`. | Use the architecture method in `docs/architecture/SOFTWARE-ARCHITECTURE-DECISIONS.md`; invoke for A1 changes to shared public contracts/trust boundaries and material A2 changes; retain SHA, source references and decision. |
-| Developer / `sf-developer-medium`, `sf-developer-high` | Required: assigned worktree, Git, scoped source writes, agreed build/test and PR operations. Optional: approved package tools. | Write only assigned paths; base and candidate SHA recorded. | No production secrets, production deploy or unapproved network. | Worktree isolation is host-provisioned, not spawn-controlled here; path limit `INSTRUCTION_ONLY`; named profile and access narrowing `UNAVAILABLE`. | Coordinator provisions a clean worktree and inspects diff scope; record base/candidate SHA, changed paths, commands and exits. |
+| Research / `sf-researcher-low`, `sf-researcher-medium` | Required: bounded repository/source search and read. Optional: static inspection commands. | Read assigned paths and authoritative sources; no source edits or execution of untrusted code. | Network only through already authorized read/search tools; no secrets. | Named role dispatch available through `agent_type`; effective project profile/model/effort `UNKNOWN`; no-write rule `INSTRUCTION_ONLY`. | Main coordinator performs/assigns bounded read-only work; record source URLs/paths, revision/date, method and unknowns. |
+| Architect / `sf-architect` | Required: issue/AC, exact baseline SHA, contract and consumer paths. Optional: static path/schema inspection. | Produce an A1–A4 decision record when architecture triggers apply; do not implement or edit project metadata. | No production or secrets. | Named role dispatch available through `agent_type`; effective project profile/model/effort `UNKNOWN`; advisor-only boundary `INSTRUCTION_ONLY`. | Use the architecture method in `docs/architecture/SOFTWARE-ARCHITECTURE-DECISIONS.md`; invoke for A1 changes to shared public contracts/trust boundaries and material A2 changes; retain SHA, source references and decision. |
+| Developer / `sf-developer-medium`, `sf-developer-high` | Required: assigned worktree, Git, scoped source writes, agreed build/test and PR operations. Optional: approved package tools. | Write only assigned paths; base and candidate SHA recorded. | No production secrets, production deploy or unapproved network. | Worktree isolation is host-provisioned, not spawn-controlled here; path limit `INSTRUCTION_ONLY`; named role dispatch available through `agent_type`; effective project profile/model/effort `UNKNOWN`; per-role access narrowing `UNAVAILABLE`. | Coordinator provisions a clean worktree and inspects diff scope; record base/candidate SHA, changed paths, commands and exits. |
 | Test Designer / `sf-test-designer` | Required: issue/AC, source baseline and consumer map. Optional: existing test conventions. | Write test specifications only; no implementation or execution. | No secrets or production. | No-write rule `INSTRUCTION_ONLY`; per-role tool filter `UNAVAILABLE`. | Treat output as design, not execution. Record case IDs, fixture/input, expected and forbidden behavior. |
 | Test Executor / `sf-test-executor` | Required: exact candidate SHA, fixtures and test command. Optional: temporary result output. | Run agreed tests; no product source or test edits. | No secrets or production. | No-write rule `INSTRUCTION_ONLY`; per-role path/tool filter `UNAVAILABLE`. | Coordinator verifies source status before/after; record command, output, exit code, fixture and SHA. Any edit attempt is a defect, not proof of prevention. |
 | Independent Reviewer / `sf-independent-reviewer` | Required: exact diff, issue criteria, CI and evidence. Optional: review comment when authorized. | Read-only review and findings. | No secrets, production or deploy. | Read-only boundary `INSTRUCTION_ONLY`; tool/path isolation `UNAVAILABLE`. | Use GitHub review controls and branch rules where configured; record reviewer identity, SHA and findings. Self-review is not independent. |
