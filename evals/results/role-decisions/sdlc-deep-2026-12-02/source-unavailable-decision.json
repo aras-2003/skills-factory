@@ -1,0 +1,116 @@
+{
+  "schema_version": "1.2",
+  "task_reference": "https://github.com/aras-2003/skills-factory/issues/619 \u2014 unavailable candidate report",
+  "source_revision": "dc283e8d818e7d24d1627b52c5079dca6fd7da48",
+  "policy_revision": "docs/governance/CODEX-ROLE-OBSERVABILITY.md sha256:1b72add557fd6c2583f465b934438945cf090f2bfce9014c21ecd2e6c465c6c0",
+  "role": "Architect",
+  "decision": {
+    "value": "INVOKE",
+    "reason": "A blocked external source report implies a license removal without observed candidate data, affecting the report trust boundary.",
+    "timestamp": "2026-12-02T09:44:22Z"
+  },
+  "impact": "A1",
+  "requested": {
+    "model": {
+      "value": "gpt-6.2-sol",
+      "provenance": "Owner-approved .codex/agents/sf-architect.toml",
+      "reason": null
+    },
+    "effort": {
+      "value": "high",
+      "provenance": "Owner-approved .codex/agents/sf-architect.toml",
+      "reason": null
+    },
+    "profile": {
+      "value": "sf-architect",
+      "provenance": "Repository .codex/agents/sf-architect.toml; role instructions to be supplied explicitly",
+      "reason": null
+    }
+  },
+  "host_observed": {
+    "model": {
+      "value": "UNKNOWN",
+      "provenance": "Codex collaboration surface",
+      "reason": "The surface accepted a distinct role task but did not expose effective model, effort, or profile metadata."
+    },
+    "effort": {
+      "value": "UNKNOWN",
+      "provenance": "Codex collaboration surface",
+      "reason": "The surface accepted a distinct role task but did not expose effective model, effort, or profile metadata."
+    },
+    "profile": {
+      "value": "UNKNOWN",
+      "provenance": "Codex collaboration surface",
+      "reason": "The surface accepted a distinct role task but did not expose effective model, effort, or profile metadata."
+    }
+  },
+  "dispatch": {
+    "status": "ACCEPTED",
+    "timestamp": null,
+    "reason": "A distinct named Architect child was accepted; exact dispatch timestamp not exposed.",
+    "coordinator_bounds": {
+      "earliest": "2026-12-02T09:44:22Z",
+      "latest": "2026-12-02T09:46:50Z",
+      "evidence": "Coordinator recorded a decision before dispatch and observed the child response before the upper bound."
+    },
+    "time_unknown_reason": "Exact host dispatch timestamp unavailable."
+  },
+  "execution": {
+    "state": "COMPLETED",
+    "started_at": null,
+    "ended_at": null,
+    "reason": "Named Architect returned bounded advice.",
+    "started_coordinator_bounds": {
+      "earliest": "2026-12-02T09:44:22Z",
+      "latest": "2026-12-02T09:47:21Z",
+      "evidence": "Child acceptance and a later response were observed."
+    },
+    "started_time_unknown_reason": "Exact host start not exposed.",
+    "ended_coordinator_bounds": {
+      "earliest": "2026-12-02T09:44:22Z",
+      "latest": "2026-12-02T09:47:21Z",
+      "evidence": "The Architect response was observed by the upper bound."
+    },
+    "ended_time_unknown_reason": "Exact host end not exposed."
+  },
+  "result": {
+    "reference": "evals/results/role-decisions/sdlc-deep-2026-12-02/source-unavailable-architecture.md",
+    "sha256": "e5a037b18ecb38003aec1495be0b5cdffe32e2c714e7cb6e70d7895b94a939d6",
+    "reference_kind": "REPO_FILE"
+  },
+  "coordinator_disposition": {
+    "value": "ACCEPTED",
+    "timestamp": "2026-12-02T09:47:21Z",
+    "reason": "Accepted the fail-closed data quality correction and preserved the schema and historical evidence."
+  },
+  "timing_assessment": {
+    "value": "UNKNOWN",
+    "assessor": "Coordinator",
+    "provenance": "Dispatch and dependent work were observed but exact host timestamps are unavailable.",
+    "assessed_at": "2026-12-02T09:47:21Z",
+    "first_dependent_action_at": null,
+    "reason": "Exact chronology of the first architecture-dependent action is unavailable.",
+    "first_dependent_action_reference": "scripts/security/tests/test_external_skill_update.py",
+    "no_qualifying_action_confirmed": false,
+    "first_dependent_action_coordinator_bounds": null,
+    "first_dependent_action_time_unknown_reason": "Exact host action timestamp not exposed."
+  },
+  "decision_id": "sdlcdeep-20261202-unavailable-candidate",
+  "attempt_id": "sdlcdeep-20261202-unavailable-candidate-1",
+  "retry_of": null,
+  "trigger_source": "NATURAL",
+  "signal_evidence": [
+    {
+      "reference": "A read-only independent review reported BLOCKED candidate source with a directional license-removal claim.",
+      "captured_at": "2026-12-02T09:44:22Z"
+    }
+  ],
+  "supersedes_decision_id": null,
+  "parent_decision_id": null,
+  "retry_resolution_reason": null,
+  "architect_trigger": {
+    "class": "A1_TRUST_BOUNDARY",
+    "reason": "The external update report is a security decision input and must not invent candidate license changes.",
+    "evidence_reference": "scripts/security/external_skill_update.py"
+  }
+}
