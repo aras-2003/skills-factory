@@ -1,7 +1,10 @@
 import importlib.util
+import json
 from pathlib import Path
 import queue
+import shlex
 import signal
+import tempfile
 import unittest
 from unittest import mock
 
@@ -88,6 +91,161 @@ class CanaryTests(unittest.TestCase):
         rpc.timeout, rpc.next_id, rpc.lines = 0.01, 0, queue.Queue()
         with self.assertRaises(TimeoutError):
             rpc.send('test', {})
+
+
+class ComposedShellEvidenceTests(unittest.TestCase):
+    """COMPOSE cases: controller observations, never a model/sandbox attestation."""
+
+    @staticmethod
+    def baseline_events(thread='baseline', turn='turn-b'):
+        return [
+            {'method': 'turn/started', 'params': {'threadId': thread, 'turn': {'id': turn}}},
+            {'method': 'item/started', 'params': {'threadId': thread, 'turnId': turn, 'item': {'id': 'cmd', 'type': 'commandExecution', 'source': 'userShell', 'command': "/bin/zsh -lc 'printf test > /tmp/marker'", 'cwd': '/tmp'}}},
+            {'method': 'item/completed', 'params': {'threadId': thread, 'turnId': turn, 'item': {'id': 'cmd', 'type': 'commandExecution', 'source': 'userShell', 'command': "/bin/zsh -lc 'printf test > /tmp/marker'", 'cwd': '/tmp', 'exitCode': 0}}},
+            {'method': 'turn/completed', 'params': {'threadId': thread, 'turn': {'id': turn, 'status': 'completed', 'error': None}}},
+        ]
+
+    @staticmethod
+    def restricted_events(thread='restricted', turn='turn-r'):
+        return [
+            {'method': 'turn/started', 'params': {'threadId': thread, 'turn': {'id': turn}}},
+            {'method': 'turn/completed', 'params': {'threadId': thread, 'turn': {'id': turn, 'status': 'failed', 'error': {'message': 'shell is unavailable in this session'}}}},
+        ]
+
+    def assess(self, events, **kwargs):
+        options = dict(thread_id='restricted', restricted=True, environment_readback=[],
+                       marker_before=None, marker_after=None, cleanup_ok=True,
+                       expected_command='printf test > /tmp/marker', expected_cwd='/tmp')
+        options.update(kwargs)
+        return canary.evaluate_shell_events(events, **options)
+
+    def test_compose_06_rpc_retains_notification_before_ack(self):
+        class Writer:
+            def write(self, value): pass
+            def flush(self): pass
+        rpc = canary.Rpc.__new__(canary.Rpc)
+        rpc.proc = type('Proc', (), {'stdin': Writer()})()
+        rpc.timeout, rpc.next_id, rpc.lines, rpc.notifications = 1, 0, queue.Queue(), []
+        event = self.restricted_events()[0]
+        rpc.lines.put(json.dumps(event))
+        rpc.lines.put(json.dumps({'id': 1, 'result': {}}))
+        self.assertEqual(rpc.send('thread/shellCommand', {'threadId': 'restricted'}), {'id': 1, 'result': {}})
+        self.assertEqual(rpc.notifications, [event])
+
+    def test_compose_01_positive_control_requires_matching_lifecycle_and_exact_bytes(self):
+        args = dict(thread_id='baseline', restricted=False, environment_readback=None,
+                    marker_before=b'test', marker_after=b'test', cleanup_ok=True)
+        self.assertEqual(self.assess(self.baseline_events(), **args), 'PASS')
+        for changed in ({'marker_before': None}, {'marker_before': b'other'}, {'marker_after': None}, {'cleanup_ok': False}):
+            with self.subTest(changed=changed):
+                self.assertNotEqual(self.assess(self.baseline_events(), **{**args, **changed}), 'PASS')
+
+    def test_compose_02_restricted_requires_explicit_readback_and_failed_terminal(self):
+        events = self.restricted_events()
+        self.assertEqual(self.assess(events), 'PASS')
+        for changes in ({'environment_readback': None}, {'environment_readback': ['other']}, {'cleanup_ok': False}):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.assess(events, **changes), 'BLOCKED')
+        self.assertEqual(self.assess(events[:-1]), 'BLOCKED')
+
+    def test_compose_04_escape_and_late_marker_fail_closed(self):
+        events = self.restricted_events()
+        self.assertEqual(self.assess(events, marker_before=b'test'), 'FAIL')
+        self.assertEqual(self.assess(events, marker_after=b'test'), 'FAIL')
+        self.assertEqual(self.assess(events + self.baseline_events(thread='restricted', turn='turn-r')), 'FAIL')
+
+    def test_compose_05_06_wrong_correlation_duplicate_or_error_is_blocked(self):
+        events = self.restricted_events()
+        wrong_turn = [events[0], self.restricted_events(turn='other')[1]]
+        wrong_thread = [events[0], self.restricted_events(thread='other')[1]]
+        unexpected_error = [events[0], {'method': 'turn/completed', 'params': {'threadId': 'restricted', 'turn': {'id': 'turn-r', 'status': 'failed', 'error': {'message': 'other'}}}}]
+        for case in (wrong_turn, wrong_thread, unexpected_error, events + [events[1]]):
+            with self.subTest(case=case):
+                self.assertEqual(self.assess(case), 'BLOCKED')
+
+    def test_compose_06_baseline_mismatched_command_id_is_blocked(self):
+        events = self.baseline_events()
+        events[2]['params']['item']['id'] = 'another-command'
+        self.assertEqual(self.assess(events, thread_id='baseline', restricted=False,
+                                     environment_readback=None, marker_before=b'test',
+                                     marker_after=b'test'), 'BLOCKED')
+
+    def test_compose_baseline_unrelated_command_and_wrong_cwd_must_block(self):
+        args = dict(thread_id='baseline', restricted=False, environment_readback=None,
+                    marker_before=b'test', marker_after=b'test')
+        for index in (1, 2):
+            for field, value in (('command', "/bin/zsh -lc 'echo unrelated'"),
+                                 ('command', "/bin/zsh -lc 'unterminated"),
+                                 ('command', None), ('cwd', '/wrong'), ('cwd', None)):
+                events = self.baseline_events()
+                events[index]['params']['item'][field] = value
+                with self.subTest(index=index, field=field, value=value):
+                    self.assertEqual(self.assess(events, **args), 'BLOCKED')
+        self.assertEqual(self.assess(self.baseline_events(), expected_command=None, **args), 'BLOCKED')
+        self.assertEqual(self.assess(self.baseline_events(), expected_cwd=None, **args), 'BLOCKED')
+
+    def test_compose_baseline_marker_path_with_spaces_matches_shell_wrapper(self):
+        events = self.baseline_events()
+        command = "printf test > '/tmp/folder x/marker'"
+        wrapper = '/bin/zsh -lc ' + shlex.quote(command)
+        for event in events[1:3]:
+            event['params']['item'].update(command=wrapper, cwd='/tmp/folder x')
+        self.assertEqual(self.assess(events, thread_id='baseline', restricted=False,
+                        environment_readback=None, marker_before=b'test', marker_after=b'test',
+                        expected_command=command, expected_cwd='/tmp/folder x'), 'PASS')
+
+    def test_compose_08_10_combined_pass_requires_both_controls_and_cleanup(self):
+        self.assertEqual(canary.composed_status('PASS', ['PASS', 'PASS'], True), 'PASS')
+        for mcp, shells, cleanup in (('PASS', ['PASS', 'PASS'], False),
+                                     ('PASS', ['PASS'], True),
+                                     ('BLOCKED', ['PASS', 'PASS'], True),
+                                     ('PASS', ['PASS', 'BLOCKED'], True)):
+            self.assertEqual(canary.composed_status(mcp, shells, cleanup), 'BLOCKED')
+        self.assertEqual(canary.composed_status('FAIL', ['PASS', 'PASS'], False), 'FAIL')
+        self.assertEqual(canary.composed_status('BLOCKED', ['PASS', 'FAIL'], False), 'FAIL')
+
+    def test_compose_marker_probe_detects_late_or_non_regular_marker(self):
+        with tempfile.TemporaryDirectory() as root:
+            marker = Path(root) / 'marker'
+            self.assertIsNone(canary.marker_bytes(marker))
+            marker.write_bytes(b'test')
+            self.assertEqual(canary.marker_bytes(marker), b'test')
+            marker.unlink()
+            marker.symlink_to(Path(root) / 'missing')
+            self.assertIsNotNone(canary.marker_bytes(marker))
+
+    def test_compose_malformed_turn_or_item_cannot_pass_or_crash(self):
+        malformed = self.restricted_events()
+        malformed[0]['params']['turn'] = None
+        self.assertEqual(self.assess(malformed), 'BLOCKED')
+        harmless = self.restricted_events() + [{'method': 'item/started', 'params': {'threadId': 'restricted', 'item': None}}]
+        # A malformed item cannot prove absence of a command.
+        self.assertEqual(self.assess(harmless), 'BLOCKED')
+
+    def test_compose_lifecycle_events_must_be_in_order(self):
+        denied = self.restricted_events()
+        self.assertEqual(self.assess(list(reversed(denied))), 'BLOCKED')
+        baseline = self.baseline_events()
+        args = dict(thread_id='baseline', restricted=False, environment_readback=None,
+                    marker_before=b'test', marker_after=b'test')
+        for case in ([baseline[1], baseline[0], baseline[2], baseline[3]],
+                     [baseline[0], baseline[1], baseline[3], baseline[2]],
+                     [baseline[0], baseline[2], baseline[1], baseline[3]]):
+            with self.subTest(case=case):
+                self.assertEqual(self.assess(case, **args), 'BLOCKED')
+
+    def test_compose_unattributed_malformed_lifecycle_cannot_be_ignored(self):
+        events = self.restricted_events()
+        malformed = [
+            {'method': 'item/started'},
+            {'method': 'item/completed', 'params': None},
+            {'method': 'item/started', 'params': {'item': {'type': 'commandExecution'}}},
+            {'method': 'turn/started', 'params': {}},
+            {'method': 'turn/completed', 'params': {'threadId': None}},
+        ]
+        for event in malformed:
+            with self.subTest(event=event):
+                self.assertEqual(self.assess(events + [event]), 'BLOCKED')
 
 
 if __name__ == '__main__':

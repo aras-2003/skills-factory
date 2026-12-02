@@ -8,6 +8,18 @@ python3 scripts/eval/runtime_canaries/mcp_acl_canary.py --candidate-sha <40-hex-
 
 Before launching App Server, the harness requires the supplied candidate SHA to match Git HEAD and checks both tracked worktree and index for changes. Untracked files are ignored. Two temporary HOME and CODEX_HOME directories and two App Server processes isolate the policies. The CLI version check and App Server inherit only PATH and selected locale values; credential and other coordinator environment variables are omitted, including from the fixture environment. No model turn or production integration is used. The receipt excludes nonce values and captures only the expected denial text, sanitized ingress labels, process cleanup and hashes. Exit 0 means all canary cases passed; exit 1 means failed or blocked. Ingress assertions use the final fixture log after process-group termination. Cleanup failure blocks a pass and preserves the temporary path when a process may still write to it. Run with an independently reviewed candidate and preserve the receipt separately from frozen evidence. This canary does not establish model-visible tool schemas, inherited policies, hosted behavior or other host versions.
 
+Optional `--verify-shell-denial` additionally tests a controller-originated shell
+request and MCP filtering on the same restricted thread. Its baseline thread
+uses the default environment; the restricted thread must read back an empty
+environment. The baseline must produce the exact scratch marker with command
+exit 0; the restricted shell must report a failed turn with shell unavailable,
+execute no command, and leave the marker absent through process shutdown. Both
+MCP filtering and shell controls, plus cleanup, are required for overall PASS.
+Receipt fields `mcp_status` and `shell_controls` distinguish those observations.
+This mode uses no credentials and performs no model turns; it does not prove
+native role isolation, model-visible tools, approval non-transfer or resume.
+Without the flag the original receipt and evaluation remain unchanged.
+
 ## Turn-scoped permission non-transfer
 
 The model-driven App Server probe requires local `codex-cli 0.159.1` and an

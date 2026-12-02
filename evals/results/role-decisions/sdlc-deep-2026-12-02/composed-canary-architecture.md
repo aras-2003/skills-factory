@@ -1,0 +1,5 @@
+# A2 architecture advice — composed runtime canary
+
+Source: `3a0540006be6f0f46eb1d8621b9bfccfcb92898f`; requested profile `sf-architect` / Sol High; effective host model and effort UNKNOWN.
+
+Extend the existing canary with opt-in shell denial, preserving default behavior and historical receipts. Use baseline and restricted threads in an isolated credential-free App Server. Require matching thread/turn/command lifecycle including pre-ack notifications, baseline exit zero and exact marker, restricted empty-environment readback, denied shell and absent marker after cleanup; then require existing allow/deny/barrier MCP tests on the same thread. Missing or inconsistent evidence BLOCKED, observed unauthorized effect FAIL; overall PASS requires both controls and verified cleanup. Do not retain prompts, secrets, or raw logs. Preserve unknown external consumers and model_turns=0. Roll back opt-in code, tests and instructions together, preserve historical records and suspend dependent acceptance. Actual model, native role ACL, approval transfer and resumption remain unverified.
