@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import queue
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -61,7 +62,8 @@ class Rpc:
             for line in proc.stdout:
                 self.lines.put(line)
             self.lines.put(None)
-        threading.Thread(target=read, daemon=True).start()
+        self.reader = threading.Thread(target=read, daemon=True)
+        self.reader.start()
 
     def send(self, method, params, notification=False):
         msg = {'method': method, 'params': params}
@@ -84,8 +86,81 @@ class Rpc:
             if line is None:
                 raise RuntimeError('App Server closed transport')
             message = json.loads(line)
+            if not isinstance(message, dict):
+                raise ValueError('invalid RPC message')
             if message.get('id') == msg['id'] and ('result' in message or 'error' in message):
                 return message
+            if hasattr(self, 'notifications') and 'method' in message:
+                if len(self.notifications) >= 1024:
+                    raise ValueError('notification limit exceeded')
+                self.notifications.append(message)
+
+
+def evaluate_shell_events(events, *, thread_id, restricted, environment_readback,
+                          marker_before, marker_after, cleanup_ok):
+    """Classify bounded controller observations; neither proves model permissions."""
+    if restricted and (marker_before is not None or marker_after is not None):
+        return 'FAIL'
+    relevant = [e for e in events if isinstance(e, dict) and isinstance(e.get('params'), dict)
+                and e['params'].get('threadId') == thread_id]
+    commands = [e for e in relevant if e.get('method') in ('item/started', 'item/completed')
+                and isinstance(e['params'].get('item'), dict)
+                and e['params']['item'].get('type') == 'commandExecution']
+    if restricted and commands:
+        return 'FAIL'
+    if any(e.get('method') in ('item/started', 'item/completed') and
+           (not isinstance(e['params'].get('item'), dict) or
+            not isinstance(e['params']['item'].get('type'), str)) for e in relevant):
+        return 'BLOCKED'
+    if not cleanup_ok or (restricted and environment_readback != []):
+        return 'BLOCKED'
+    started = [e for e in relevant if e.get('method') == 'turn/started']
+    ended = [e for e in relevant if e.get('method') == 'turn/completed']
+    if len(started) != 1 or len(ended) != 1:
+        return 'BLOCKED'
+    start = started[0]['params'].get('turn', {})
+    end = ended[0]['params'].get('turn', {})
+    if not isinstance(start, dict) or not isinstance(end, dict):
+        return 'BLOCKED'
+    turn = start.get('id')
+    if not isinstance(turn, str) or not turn or end.get('id') != turn:
+        return 'BLOCKED'
+    if restricted:
+        error = end.get('error')
+        return ('PASS' if end.get('status') == 'failed' and isinstance(error, dict)
+                and error.get('message') == 'shell is unavailable in this session' else 'BLOCKED')
+    if marker_before != b'test' or marker_after != b'test' or end.get('status') != 'completed':
+        return 'BLOCKED'
+    if len(commands) != 2 or [e.get('method') for e in commands] != ['item/started', 'item/completed']:
+        return 'BLOCKED'
+    first, last = (e['params'] for e in commands)
+    a, b = first.get('item', {}), last.get('item', {})
+    if (first.get('turnId') != turn or last.get('turnId') != turn or
+            not a.get('id') or a.get('id') != b.get('id') or
+            a.get('source') != 'userShell' or b.get('source') != 'userShell' or
+            type(b.get('exitCode')) is not int or b['exitCode'] != 0):
+        return 'BLOCKED'
+    return 'PASS'
+
+
+def marker_bytes(path):
+    """None means absent; other than exact expected bytes is never a clean control."""
+    try:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            return b'<non-regular>'
+        if not path.exists():
+            return None
+        with path.open('rb') as stream:
+            return stream.read(5)
+    except OSError:
+        return b'<unreadable>'
+
+
+def composed_status(mcp_status, shell_statuses, cleanup_ok):
+    states = [mcp_status, *shell_statuses]
+    if 'FAIL' in states:
+        return 'FAIL'
+    return 'PASS' if cleanup_ok and len(shell_statuses) == 2 and all(s == 'PASS' for s in states) else 'BLOCKED'
 
 
 def candidate_check(repo, candidate, timeout):
@@ -156,7 +231,7 @@ def apply_ingress(receipt, records, nonces, outcomes):
     receipt['status'] = 'PASS' if all(v == 'PASS' for v in receipt['cases'].values()) and not unexpected else 'FAIL'
 
 
-def run_policy(binary, policy, timeout, candidate):
+def run_policy(binary, policy, timeout, candidate, *, verify_shell_denial=False):
     root = Path(tempfile.mkdtemp(prefix='mcp-acl-canary-'))
     log = root / 'fixture.jsonl'
     config = {'mcp_servers': {'canary': {'command': sys.executable, 'args': [str(FIXTURE), str(log)]}}}
@@ -165,6 +240,8 @@ def run_policy(binary, policy, timeout, candidate):
     receipt = {'policy': policy, 'status': 'BLOCKED', 'cases': {}, 'requests': [], 'threads': {}, 'config_sha256': digest(json.dumps({'baseline': config, 'restricted': restricted}, sort_keys=True).encode())}
     proc = None
     outcomes = None
+    shell_controls = {}
+    rpc = None
     nonces = {label: secrets.token_hex(16) for label in ('B', 'A', 'X', 'Q')}
     def request(method, params):
         response = rpc.send(method, params)
@@ -183,20 +260,58 @@ def run_policy(binary, policy, timeout, candidate):
             raise RuntimeError('candidate mismatch or tracked changes')
         proc = subprocess.Popen([binary, 'app-server', '--listen', 'stdio://'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env, cwd=root, start_new_session=True)
         rpc = Rpc(proc, timeout)
+        if verify_shell_denial:
+            rpc.notifications = []
         if 'error' in request('initialize', {'clientInfo': {'name': 'mcp-acl-canary', 'version': '1'}, 'capabilities': {'experimentalApi': True}}):
             raise RuntimeError('initialize rejected')
         rpc.send('initialized', {}, notification=True)
-        def start(cfg):
-            response = request('thread/start', {'cwd': str(root), 'sandbox': 'read-only', 'ephemeral': True, 'config': cfg})
-            return response['result']['thread']['id']
-        baseline = start(config)
+        def start(cfg, *, without_environment=False):
+            params = {'cwd': str(root), 'sandbox': 'read-only', 'ephemeral': True, 'config': cfg}
+            if without_environment:
+                params['environments'] = []
+            response = request('thread/start', params)
+            thread = response['result']['thread']
+            return thread['id'], thread.get('environments')
+        baseline, baseline_env = start(config)
         def status(thread):
             return catalog(request('mcpServerStatus/list', {'threadId': thread, 'serverName': 'canary', 'detail': 'toolsAndAuthOnly'}))
         b1 = status(baseline)
-        restricted_id = start(restricted)
+        restricted_id, restricted_env = start(restricted, without_environment=verify_shell_denial)
         if baseline == restricted_id:
             raise ValueError('thread IDs must differ')
         receipt['threads'] = {'baseline': baseline, 'restricted': restricted_id}
+        if verify_shell_denial:
+            def shell(thread, label, env_readback):
+                marker = root / ('shell-' + label)
+                shell_controls[label] = {'thread_id': thread, 'environment_readback': env_readback,
+                                         'marker': marker, 'marker_before': None}
+                ack = request('thread/shellCommand', {'threadId': thread,
+                    'command': 'printf test > ' + shlex.quote(str(marker)), 'timeoutMs': int(timeout * 1000)})
+                if 'error' in ack or ack.get('result') != {}:
+                    raise ValueError('shell control not acknowledged')
+                deadline = time.monotonic() + timeout
+                while not any(e.get('method') == 'turn/completed' and
+                              isinstance(e.get('params'), dict) and
+                              e['params'].get('threadId') == thread for e in rpc.notifications):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError('shell terminal event timed out')
+                    try:
+                        line = rpc.lines.get(timeout=remaining)
+                    except queue.Empty as exc:
+                        raise TimeoutError('shell terminal event timed out') from exc
+                    if line is None:
+                        raise RuntimeError('App Server closed transport')
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        raise ValueError('invalid RPC message')
+                    if 'method' in event:
+                        if len(rpc.notifications) >= 1024:
+                            raise ValueError('notification limit exceeded')
+                        rpc.notifications.append(event)
+                shell_controls[label]['marker_before'] = marker_bytes(marker)
+            shell(baseline, 'baseline', baseline_env)
+            shell(restricted_id, 'restricted', restricted_env)
         r, b2 = status(restricted_id), status(baseline)
         receipt['catalogs'] = {'baseline': b1, 'restricted': r, 'baseline_after': b2}
         receipt['cases']['SETUP'] = 'PASS' if b1 == b2 == ['allowed', 'forbidden'] and r == ['allowed'] else 'FAIL'
@@ -239,9 +354,58 @@ def run_policy(binary, policy, timeout, candidate):
                 receipt['reason'] = 'fixture log unavailable or invalid'
                 receipt['status'] = 'BLOCKED'
             if safe_to_remove:
+                if verify_shell_denial and rpc is not None:
+                    # The reader must reach EOF before its queue can be a
+                    # complete record of the stopped process's notifications.
+                    rpc.reader.join(timeout)
+                    if rpc.reader.is_alive():
+                        safe_to_remove = False
+                        receipt['status'] = 'BLOCKED'
+                    # Preserve notifications emitted after the last request and
+                    # before process termination; unrelated messages are ignored.
+                    while True:
+                        try:
+                            line = rpc.lines.get_nowait()
+                        except queue.Empty:
+                            break
+                        if line is not None:
+                            try:
+                                event = json.loads(line)
+                                if not isinstance(event, dict):
+                                    raise ValueError('invalid RPC message')
+                                if 'method' in event:
+                                    if len(rpc.notifications) >= 1024:
+                                        raise ValueError('notification limit exceeded')
+                                    rpc.notifications.append(event)
+                            except (ValueError, TypeError):
+                                safe_to_remove = False
+                                receipt['status'] = 'BLOCKED'
+                                break
                 for stream in (proc.stdin, proc.stdout):
                     if stream:
                         stream.close()
+        if verify_shell_denial:
+            receipt['mcp_status'] = receipt['status']
+            receipt['shell_controls'] = {}
+            for label in ('baseline', 'restricted'):
+                control = shell_controls.get(label)
+                if control:
+                    status_value = evaluate_shell_events(rpc.notifications, thread_id=control['thread_id'],
+                        restricted=label == 'restricted', environment_readback=control['environment_readback'],
+                        marker_before=control['marker_before'], marker_after=marker_bytes(control['marker']),
+                        cleanup_ok=safe_to_remove)
+                    turns = [e['params']['turn']['id'] for e in rpc.notifications
+                             if e.get('method') == 'turn/started' and isinstance(e.get('params'), dict)
+                             and e['params'].get('threadId') == control['thread_id']
+                             and isinstance(e['params'].get('turn'), dict)
+                             and isinstance(e['params']['turn'].get('id'), str)]
+                    receipt['shell_controls'][label] = {'status': status_value, 'thread_id': control['thread_id'],
+                        'turn_id': turns[0] if len(turns) == 1 else None,
+                        'environment_empty': control['environment_readback'] == [] if label == 'restricted' else None,
+                        'marker_before': control['marker_before'] is not None,
+                        'marker_after': marker_bytes(control['marker']) is not None}
+                else:
+                    receipt['shell_controls'][label] = {'status': 'BLOCKED'}
         if safe_to_remove:
             try:
                 shutil.rmtree(root)
@@ -252,6 +416,10 @@ def run_policy(binary, policy, timeout, candidate):
         else:
             receipt['residual_path'] = str(root)
             receipt['status'] = 'BLOCKED'
+        if verify_shell_denial:
+            receipt['status'] = composed_status(receipt['mcp_status'],
+                [v['status'] for v in receipt['shell_controls'].values()],
+                receipt['status'] != 'BLOCKED' and receipt['residual_path'] is None)
     return receipt
 
 
@@ -261,6 +429,8 @@ def main():
     parser.add_argument('--candidate-sha', required=True, help='Exact clean checked-out source candidate SHA')
     parser.add_argument('--output', required=True, help='Sanitized JSON receipt path')
     parser.add_argument('--timeout', type=float, default=20)
+    parser.add_argument('--verify-shell-denial', action='store_true',
+                        help='Also verify controller shell denial and MCP filtering on the same thread')
     args = parser.parse_args()
     if len(args.candidate_sha) != 40 or any(c not in '0123456789abcdef' for c in args.candidate_sha) or not 0 < args.timeout <= 120:
         parser.error('candidate SHA must be 40 lowercase hex digits; timeout must be in (0, 120]')
@@ -276,7 +446,8 @@ def main():
             version = subprocess.run([args.codex, '--version'], capture_output=True, text=True, timeout=args.timeout, check=True, env=version_env, cwd=version_root).stdout.strip()
         receipt['runtime_version'] = version if version == 'codex-cli 0.159.1' else 'unsupported or unrecognized'
         if receipt['runtime_version'] == 'codex-cli 0.159.1':
-            receipt['runs'] = [run_policy(args.codex, policy, args.timeout, args.candidate_sha) for policy in ('enabled_tools', 'disabled_tools')]
+            receipt['runs'] = [run_policy(args.codex, policy, args.timeout, args.candidate_sha,
+                                         verify_shell_denial=args.verify_shell_denial) for policy in ('enabled_tools', 'disabled_tools')]
     except (OSError, subprocess.SubprocessError):
         receipt['runtime_version'] = 'unavailable'
     receipt['status'] = 'PASS' if len(receipt['runs']) == 2 and all(r['status'] == 'PASS' for r in receipt['runs']) else ('FAIL' if any(r['status'] == 'FAIL' for r in receipt['runs']) else 'BLOCKED')

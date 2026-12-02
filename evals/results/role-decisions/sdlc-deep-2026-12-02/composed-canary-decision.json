@@ -1,0 +1,116 @@
+{
+  "schema_version": "1.2",
+  "task_reference": "https://github.com/aras-2003/skills-factory/issues/748 \u2014 composed runtime canary",
+  "source_revision": "3a0540006be6f0f46eb1d8621b9bfccfcb92898f",
+  "policy_revision": "docs/governance/CODEX-ROLE-OBSERVABILITY.md sha256:1b72add557fd6c2583f465b934438945cf090f2bfce9014c21ecd2e6c465c6c0",
+  "role": "Architect",
+  "decision": {
+    "value": "INVOKE",
+    "reason": "Combining shell and MCP checks affects the runtime isolation boundary and evidence contract.",
+    "timestamp": "2026-12-02T15:35:02Z"
+  },
+  "impact": "A2",
+  "requested": {
+    "model": {
+      "value": "gpt-6.2-sol",
+      "provenance": "Owner-approved .codex/agents/sf-architect.toml",
+      "reason": null
+    },
+    "effort": {
+      "value": "high",
+      "provenance": "Owner-approved .codex/agents/sf-architect.toml",
+      "reason": null
+    },
+    "profile": {
+      "value": "sf-architect",
+      "provenance": "Repository .codex/agents/sf-architect.toml; role instructions to be supplied explicitly",
+      "reason": null
+    }
+  },
+  "host_observed": {
+    "model": {
+      "value": "UNKNOWN",
+      "provenance": "Codex collaboration surface",
+      "reason": "The surface accepted a distinct role task but did not expose effective model, effort, or profile metadata."
+    },
+    "effort": {
+      "value": "UNKNOWN",
+      "provenance": "Codex collaboration surface",
+      "reason": "The surface accepted a distinct role task but did not expose effective model, effort, or profile metadata."
+    },
+    "profile": {
+      "value": "UNKNOWN",
+      "provenance": "Codex collaboration surface",
+      "reason": "The surface accepted a distinct role task but did not expose effective model, effort, or profile metadata."
+    }
+  },
+  "dispatch": {
+    "status": "ACCEPTED",
+    "timestamp": null,
+    "reason": "A distinct named Architect child was accepted; exact dispatch timestamp not exposed.",
+    "coordinator_bounds": {
+      "earliest": "2026-12-02T15:35:02Z",
+      "latest": "2026-12-02T15:37:08Z",
+      "evidence": "Coordinator observed named Architect response within these bounds."
+    },
+    "time_unknown_reason": "Exact host dispatch timestamp unavailable."
+  },
+  "execution": {
+    "state": "COMPLETED",
+    "started_at": null,
+    "ended_at": null,
+    "reason": "Named Architect returned bounded advice.",
+    "started_coordinator_bounds": {
+      "earliest": "2026-12-02T15:35:02Z",
+      "latest": "2026-12-02T15:37:08Z",
+      "evidence": "Coordinator observed named Architect response within these bounds."
+    },
+    "started_time_unknown_reason": "Exact host start not exposed.",
+    "ended_coordinator_bounds": {
+      "earliest": "2026-12-02T15:35:02Z",
+      "latest": "2026-12-02T15:37:08Z",
+      "evidence": "Coordinator observed named Architect response within these bounds."
+    },
+    "ended_time_unknown_reason": "Exact host end not exposed."
+  },
+  "result": {
+    "reference": "evals/results/role-decisions/sdlc-deep-2026-12-02/composed-canary-architecture.md",
+    "sha256": "513ed82cb6a1da42fd14542e5fb6f47c4001a184e22cf47ebc1c99063a6fdd04",
+    "reference_kind": "REPO_FILE"
+  },
+  "coordinator_disposition": {
+    "value": "ACCEPTED",
+    "timestamp": "2026-12-02T15:37:08Z",
+    "reason": "Adopt opt-in fail-closed design and preserve legacy mode."
+  },
+  "timing_assessment": {
+    "value": "UNKNOWN",
+    "assessor": "Coordinator",
+    "provenance": "Dispatch and dependent work were observed but exact host timestamps are unavailable.",
+    "assessed_at": "2026-12-02T15:37:08Z",
+    "first_dependent_action_at": null,
+    "reason": "Exact chronology of the first architecture-dependent action is unavailable.",
+    "first_dependent_action_reference": "scripts/eval/runtime_canaries/mcp_acl_canary.py",
+    "no_qualifying_action_confirmed": false,
+    "first_dependent_action_coordinator_bounds": null,
+    "first_dependent_action_time_unknown_reason": "Exact host action timestamp not exposed."
+  },
+  "decision_id": "sdlcdeep-20261202-composed-canary",
+  "attempt_id": "sdlcdeep-20261202-composed-canary-1",
+  "retry_of": null,
+  "trigger_source": "NATURAL",
+  "signal_evidence": [
+    {
+      "reference": "Existing direct-RPC probe composes two enforcement controls; neither covers real model execution.",
+      "captured_at": "2026-12-02T15:35:02Z"
+    }
+  ],
+  "supersedes_decision_id": null,
+  "parent_decision_id": null,
+  "retry_resolution_reason": null,
+  "architect_trigger": {
+    "class": "A2_CAPABILITY_BOUNDARY",
+    "reason": "The probe spans shell execution and MCP control boundaries.",
+    "evidence_reference": "scripts/eval/runtime_canaries/mcp_acl_canary.py"
+  }
+}

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import queue
 import signal
+import tempfile
 import unittest
 from unittest import mock
 
@@ -166,6 +167,34 @@ class ComposedShellEvidenceTests(unittest.TestCase):
         self.assertEqual(self.assess(events, thread_id='baseline', restricted=False,
                                      environment_readback=None, marker_before=b'test',
                                      marker_after=b'test'), 'BLOCKED')
+
+    def test_compose_08_10_combined_pass_requires_both_controls_and_cleanup(self):
+        self.assertEqual(canary.composed_status('PASS', ['PASS', 'PASS'], True), 'PASS')
+        for mcp, shells, cleanup in (('PASS', ['PASS', 'PASS'], False),
+                                     ('PASS', ['PASS'], True),
+                                     ('BLOCKED', ['PASS', 'PASS'], True),
+                                     ('PASS', ['PASS', 'BLOCKED'], True)):
+            self.assertEqual(canary.composed_status(mcp, shells, cleanup), 'BLOCKED')
+        self.assertEqual(canary.composed_status('FAIL', ['PASS', 'PASS'], False), 'FAIL')
+        self.assertEqual(canary.composed_status('BLOCKED', ['PASS', 'FAIL'], False), 'FAIL')
+
+    def test_compose_marker_probe_detects_late_or_non_regular_marker(self):
+        with tempfile.TemporaryDirectory() as root:
+            marker = Path(root) / 'marker'
+            self.assertIsNone(canary.marker_bytes(marker))
+            marker.write_bytes(b'test')
+            self.assertEqual(canary.marker_bytes(marker), b'test')
+            marker.unlink()
+            marker.symlink_to(Path(root) / 'missing')
+            self.assertIsNotNone(canary.marker_bytes(marker))
+
+    def test_compose_malformed_turn_or_item_cannot_pass_or_crash(self):
+        malformed = self.restricted_events()
+        malformed[0]['params']['turn'] = None
+        self.assertEqual(self.assess(malformed), 'BLOCKED')
+        harmless = self.restricted_events() + [{'method': 'item/started', 'params': {'threadId': 'restricted', 'item': None}}]
+        # A malformed item cannot prove absence of a command.
+        self.assertEqual(self.assess(harmless), 'BLOCKED')
 
 
 if __name__ == '__main__':
