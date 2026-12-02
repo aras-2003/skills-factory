@@ -108,6 +108,17 @@ def evaluate_shell_events(events, *, thread_id, restricted, environment_readback
                 and e['params']['item'].get('type') == 'commandExecution']
     if restricted and commands:
         return 'FAIL'
+    # A lifecycle notification with no usable thread identity cannot safely
+    # be attributed to another thread. Do not silently drop such evidence.
+    lifecycle = {'turn/started', 'turn/completed', 'item/started', 'item/completed'}
+    for event in events:
+        if not isinstance(event, dict):
+            return 'BLOCKED'
+        if event.get('method') in lifecycle:
+            params = event.get('params')
+            if (not isinstance(params, dict) or not isinstance(params.get('threadId'), str)
+                    or not params['threadId']):
+                return 'BLOCKED'
     if any(e.get('method') in ('item/started', 'item/completed') and
            (not isinstance(e['params'].get('item'), dict) or
             not isinstance(e['params']['item'].get('type'), str)) for e in relevant):
@@ -117,6 +128,8 @@ def evaluate_shell_events(events, *, thread_id, restricted, environment_readback
     started = [e for e in relevant if e.get('method') == 'turn/started']
     ended = [e for e in relevant if e.get('method') == 'turn/completed']
     if len(started) != 1 or len(ended) != 1:
+        return 'BLOCKED'
+    if relevant.index(started[0]) >= relevant.index(ended[0]):
         return 'BLOCKED'
     start = started[0]['params'].get('turn', {})
     end = ended[0]['params'].get('turn', {})
@@ -132,6 +145,9 @@ def evaluate_shell_events(events, *, thread_id, restricted, environment_readback
     if marker_before != b'test' or marker_after != b'test' or end.get('status') != 'completed':
         return 'BLOCKED'
     if len(commands) != 2 or [e.get('method') for e in commands] != ['item/started', 'item/completed']:
+        return 'BLOCKED'
+    if not (relevant.index(started[0]) < relevant.index(commands[0]) <
+            relevant.index(commands[1]) < relevant.index(ended[0])):
         return 'BLOCKED'
     first, last = (e['params'] for e in commands)
     a, b = first.get('item', {}), last.get('item', {})

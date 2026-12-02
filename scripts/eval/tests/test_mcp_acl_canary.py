@@ -196,6 +196,31 @@ class ComposedShellEvidenceTests(unittest.TestCase):
         # A malformed item cannot prove absence of a command.
         self.assertEqual(self.assess(harmless), 'BLOCKED')
 
+    def test_compose_lifecycle_events_must_be_in_order(self):
+        denied = self.restricted_events()
+        self.assertEqual(self.assess(list(reversed(denied))), 'BLOCKED')
+        baseline = self.baseline_events()
+        args = dict(thread_id='baseline', restricted=False, environment_readback=None,
+                    marker_before=b'test', marker_after=b'test')
+        for case in ([baseline[1], baseline[0], baseline[2], baseline[3]],
+                     [baseline[0], baseline[1], baseline[3], baseline[2]],
+                     [baseline[0], baseline[2], baseline[1], baseline[3]]):
+            with self.subTest(case=case):
+                self.assertEqual(self.assess(case, **args), 'BLOCKED')
+
+    def test_compose_unattributed_malformed_lifecycle_cannot_be_ignored(self):
+        events = self.restricted_events()
+        malformed = [
+            {'method': 'item/started'},
+            {'method': 'item/completed', 'params': None},
+            {'method': 'item/started', 'params': {'item': {'type': 'commandExecution'}}},
+            {'method': 'turn/started', 'params': {}},
+            {'method': 'turn/completed', 'params': {'threadId': None}},
+        ]
+        for event in malformed:
+            with self.subTest(event=event):
+                self.assertEqual(self.assess(events + [event]), 'BLOCKED')
+
 
 if __name__ == '__main__':
     unittest.main()
