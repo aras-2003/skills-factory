@@ -307,10 +307,18 @@ def _file_changes(before: dict[str, bytes], after: dict[str, bytes]) -> dict[str
     return {"added": added, "removed": removed, "changed": changed}
 
 
-def _license_diff(before: dict[str, bytes], after: dict[str, bytes], baseline_decision: str, unchanged: bool) -> dict[str, Any]:
+def _license_diff(before: dict[str, bytes], after: dict[str, bytes] | None, baseline_decision: str, unchanged: bool) -> dict[str, Any]:
     def rows(files: dict[str, bytes]) -> dict[str, str]:
         return {path: _digest(data) for path, data in sorted(files.items()) if PurePosixPath(path).name.casefold() in LICENSE_NAMES}
-    old, new = rows(before), rows(after)
+    old = rows(before)
+    if after is None:
+        # An unavailable candidate is not an observed empty inventory. Keep
+        # baseline evidence while leaving every candidate-derived field unknown.
+        return {
+            "before": [{"path": path, "sha256": old[path]} for path in sorted(old)],
+            "after": [], "added": [], "removed": [], "changed": [], "decision": "UNKNOWN",
+        }
+    new = rows(after)
     changed = sorted(path for path in old.keys() & new.keys() if old[path] != new[path])
     return {
         "before": [{"path": path, "sha256": old[path]} for path in sorted(old)],
@@ -357,7 +365,7 @@ def build_update_report(
             "candidate_status": "UNKNOWN", "errors": [],
         }
         resource_changes = {"added": [], "removed": [], "changed": []}
-        license = _license_diff(baseline_files, {}, baseline_review["license_decision"], False)
+        license = _license_diff(baseline_files, None, baseline_review["license_decision"], False)
         deprecations: list[dict[str, Any]] = []
         mode_changes = {"status": "UNKNOWN", "added": [], "removed": [], "changed": []}
         blockers.extend(("CANDIDATE_SOURCE_UNAVAILABLE", "EXECUTABLE_MODE_UNKNOWN"))
