@@ -18,7 +18,7 @@ begin
  if p_content is null or octet_length(p_content)>100000000 or left(p_content,24) not like '%SeriesCode,Period,Value%' then raise exception 'invalid BEA file'; end if;
  h:=encode(sha256(convert_to(p_content,'UTF8')),'hex');
  for x in select regexp_matches(p_content,pat,'g') loop
- if scale=1 then d:=make_date(2026,x[2]::int,1); e:=(d+interval '1 month-1 day')::date;
+ if scale=1 then d:=make_date(2026,x[2]::int,1); e:=(d+interval '1 month -1 day')::date;
  else d:=make_date(2026,(x[2]::int-1)*3+1,1); e:=(d+interval '3 months-1 day')::date; end if;
  val:=replace(x[3],',','')::numeric*scale;
  if val<=0 then raise exception 'invalid BEA level'; end if;
