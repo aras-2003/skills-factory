@@ -57,6 +57,94 @@ class DeveloperScopeTests(unittest.TestCase):
             reported_changed_paths=reported,
         )
 
+    def test_index_01_and_02_block_flags_that_hide_changed_bytes(self):
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                self.git("reset", "--hard", "-q", self.base)
+                self.git("update-index", "--no-assume-unchanged", "--no-skip-worktree", "seed.txt")
+                self.git("update-index", flag, "seed.txt")
+                (self.repo / "seed.txt").write_text("hidden edit\n", encoding="utf-8")
+                self.assertEqual("", self.git("status", "--porcelain"))
+                before = self.git("ls-files", "-v", "-z", "--cached", "--full-name")
+                result = self.verify(self.base, [], [])
+                after = self.git("ls-files", "-v", "-z", "--cached", "--full-name")
+                self.assertEqual("BLOCKED", result["scope_status"])
+                self.assertEqual(before, after)
+
+    def test_index_03_clean_checkout_and_flags_without_edits(self):
+        self.assertEqual("PASS", self.verify(self.base, [], [])["scope_status"])
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                self.git("update-index", "--no-assume-unchanged", "--no-skip-worktree", "seed.txt")
+                self.git("update-index", flag, "seed.txt")
+                self.assertEqual("BLOCKED", self.verify(self.base, [], [])["scope_status"])
+
+    def test_index_03_sparse_checkout_blocks_even_without_local_edits(self):
+        (self.repo / "excluded").mkdir()
+        (self.repo / "excluded" / "file.txt").write_text("data\n", encoding="utf-8")
+        candidate = self.commit_candidate("add sparse path")
+        self.git("sparse-checkout", "init", "--cone")
+        self.git("sparse-checkout", "set", "included")
+        self.assertFalse((self.repo / "excluded" / "file.txt").exists())
+        self.assertEqual("BLOCKED", self.verify(candidate, ["excluded/"], ["excluded/file.txt"])["scope_status"])
+
+    def test_index_04_special_paths_and_malformed_or_failed_inspection(self):
+        odd = "line\nbreak\tfile.txt"
+        (self.repo / odd).write_text("odd\n", encoding="utf-8")
+        candidate = self.commit_candidate("special name")
+        self.assertEqual("PASS", self.verify(candidate, [odd], [odd])["scope_status"])
+        self.git("update-index", "--assume-unchanged", "--", odd)
+        self.assertEqual("BLOCKED", self.verify(candidate, [odd], [odd])["scope_status"])
+
+    def test_index_04_malformed_or_failed_index_inspection_blocks(self):
+        candidate = self.base
+        original = developer_scope._git
+        for bad in (b"H unterminated", b"? invalid\0", b"H \0"):
+            with self.subTest(output=bad):
+                def malformed(repo, *args):
+                    if "ls-files" in args:
+                        return bad
+                    return original(repo, *args)
+                with patch.object(developer_scope, "_git", side_effect=malformed):
+                    self.assertEqual("BLOCKED", self.verify(candidate, [], [])["scope_status"])
+        def failed(repo, *args):
+            if "ls-files" in args:
+                raise developer_scope._GitError("git_command_failed")
+            return original(repo, *args)
+        with patch.object(developer_scope, "_git", side_effect=failed):
+            self.assertEqual("BLOCKED", self.verify(candidate, [], [])["scope_status"])
+
+    def test_index_04_linked_worktree_inspects_its_own_index(self):
+        linked = Path(self.temp.name) / "linked"
+        self.git("worktree", "add", "-q", "--detach", str(linked), self.base)
+        subprocess.run(["git", "-C", str(linked), "update-index", "--skip-worktree", "seed.txt"], check=True)
+        (linked / "seed.txt").write_text("hidden linked edit\n", encoding="utf-8")
+        result = developer_scope.verify_candidate_scope(
+            linked, base_sha=self.base, candidate_sha=self.base,
+            writable_paths=[], reported_changed_paths=[],
+        )
+        self.assertEqual("BLOCKED", result["scope_status"])
+        self.assertEqual("PASS", self.verify(self.base, [], [])["scope_status"])
+
+    def test_index_05_public_validator_rejects_pass_with_hidden_edit(self):
+        self.git("update-index", "--assume-unchanged", "seed.txt")
+        (self.repo / "seed.txt").write_text("hidden\n", encoding="utf-8")
+        payload = {
+            "task_id": "index-05", "role": "sf-developer-high", "status": "PASS",
+            "candidate_sha": self.base, "changed_paths": [],
+            "test_case_outcomes": [{"case_id": "INDEX-05", "status": "PASS"}],
+            "command_exit_codes": [{"command": "test", "exit_code": 0}],
+            "evidence_refs": ["receipt://index-05"], "material_findings": [],
+            "residual_risks": [], "next_action": "review",
+        }
+        with self.assertRaisesRegex(ValueError, "without a PASS scope verification"):
+            validate_developer_result(
+                payload, repo=self.repo, expected_task_id="index-05",
+                expected_role="sf-developer-high", expected_test_case_ids=["INDEX-05"],
+                expected_base_sha=self.base, writable_paths=[], expected_candidate_sha=self.base,
+                fixture_policy_by_case={"INDEX-05": None},
+            )
+
     def test_dev_scope_01_accepts_exact_committed_diff_inside_directory_grant(self):
         (self.repo / "allowed").mkdir()
         (self.repo / "allowed" / "change.txt").write_text("change\n", encoding="utf-8")
