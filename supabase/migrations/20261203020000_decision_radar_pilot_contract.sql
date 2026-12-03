@@ -221,13 +221,13 @@ create table public.dr_technical_observations (
  unique(metric_code,scope_key,variant_key,as_of,method_version,input_fingerprint),
  check(available_at<=as_of)
 );
-create function public.dr_technical_guard_v01() returns trigger language plpgsql security invoker set search_path='' as $
+create function public.dr_technical_guard_v01() returns trigger language plpgsql security invoker set search_path='' as $$
 begin
  if not exists (select 1 from public.dr_metric_catalog m where m.metric_code=new.metric_code and m.layer='L1' and m.legacy_indicator_code is null and m.unit=new.unit) then
   raise exception 'invalid technical metric/unit or existing legacy canonical series';
  end if;
  return new;
-end $;
+end $$;
 create trigger dr_technical_guard before insert on public.dr_technical_observations for each row execute function public.dr_technical_guard_v01();
 create table public.dr_technical_lineage (
  lineage_id bigint generated always as identity primary key, tech_id bigint not null references public.dr_technical_observations(tech_id),
