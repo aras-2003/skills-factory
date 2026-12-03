@@ -33,7 +33,7 @@ def _git(repo: Path, *arguments: str) -> bytes:
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         result = subprocess.run(
-            ["git", "-C", str(repo), *arguments],
+            ["git", "-c", "core.fsmonitor=false", "-C", str(repo), *arguments],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
             timeout=30, env=env,
         )

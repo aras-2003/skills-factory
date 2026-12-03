@@ -145,6 +145,24 @@ class DeveloperScopeTests(unittest.TestCase):
         self.assertEqual("BLOCKED", self.verify(self.base, [], [])['scope_status'])
         self.assertEqual(data, shallow.read_bytes())
 
+    def test_fsmonitor_cannot_hide_changes_or_run_hook_during_verification(self):
+        marker = Path(self.temp.name) / "hook-ran"
+        hook = Path(self.temp.name) / "fsmonitor-hook"
+        hook.write_text("#!/bin/sh\nprintf 'ran' > \"" + str(marker) + "\"\nprintf 'token\\0'\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.git("config", "core.fsmonitor", str(hook))
+        self.git("status", "--porcelain")  # prime the fsmonitor index cache
+        self.assertTrue(marker.exists())
+        marker.unlink()
+        clean = self.verify(self.base, [], [])
+        self.assertEqual("PASS", clean["scope_status"])
+        self.assertFalse(marker.exists(), "verification must not execute a repository hook")
+        (self.repo / "seed.txt").write_text("hidden changed bytes\n", encoding="utf-8")
+        result = self.verify(self.base, [], [])
+        self.assertEqual("BLOCKED", result["scope_status"])
+        self.assertIn("working_tree_dirty", result["violations"])
+        self.assertFalse(marker.exists(), "verification must not execute a repository hook")
+
     def test_linked_worktree_blocks_shared_graft_file(self):
         linked = Path(self.temp.name) / "linked"
         self.git("worktree", "add", "-q", "--detach", str(linked), self.base)
