@@ -204,13 +204,16 @@ def _expected_delta(report: dict[str, Any], calculated_score: dict[str, Any]) ->
     return {"value": value, "reason": null_reason}
 
 
+def _weakness_gates(weaknesses: list[dict[str, Any]]) -> list[str]:
+    """Use each significant weakness's position in the original report."""
+    return [f"weakness:{idx}" for idx, weakness in enumerate(weaknesses, 1)
+            if weakness.get("severity") in {"critical", "high"}]
+
+
 def calculate_report(report: dict[str, Any]) -> dict[str, Any]:
     """Build fields derived from a report's profile, assertions and blockers."""
     external_gates = list(report.get("decision", {}).get("blocking_gates", []))
-    external_gates.extend(
-        f"weakness:{idx}" for idx, weakness in enumerate(report.get("weaknesses", []), 1)
-        if weakness.get("severity") in {"critical", "high"}
-    )
+    external_gates.extend(_weakness_gates(report.get("weaknesses", [])))
     result = calculate_score(report["evaluation_profile"], report["assertions"], blocking_gates=external_gates)
     comparator = _expected_delta(report, result)
     return {"score": {k: v for k, v in result.items() if k != "decision"},
@@ -311,9 +314,8 @@ def validate_report(
                     if ref not in evidence_refs:
                         errors.append(f"{label}: unknown evidence ref {ref}")
 
-        critical_weaknesses = [w for w in report["weaknesses"] if w["severity"] in {"critical", "high"}]
         external_gates = list(report["decision"]["blocking_gates"])
-        external_gates.extend(f"weakness:{idx}" for idx, _ in enumerate(critical_weaknesses, 1))
+        external_gates.extend(_weakness_gates(report["weaknesses"]))
         computed = calculate_score(profile, report["assertions"], blocking_gates=external_gates)
         _compare_score(report["score"], {k: v for k, v in computed.items() if k != "decision"}, errors)
         expected_decision = {**computed["decision"], "next_actions": report["decision"]["next_actions"]}
