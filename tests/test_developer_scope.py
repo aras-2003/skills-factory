@@ -57,6 +57,87 @@ class DeveloperScopeTests(unittest.TestCase):
             reported_changed_paths=reported,
         )
 
+    def replace_commit_tree(self, target, tree_revision, *parents):
+        tree = self.git("rev-parse", tree_revision + "^{tree}").strip()
+        parent_args = [item for parent in parents for item in ("-p", parent)]
+        replacement = self.git("commit-tree", tree, *parent_args, "-m", "replacement").strip()
+        self.git("replace", target, replacement)
+        return replacement
+
+    def test_replace_01_hidden_unauthorized_candidate_change_is_not_accepted(self):
+        (self.repo / "outside.txt").write_text("unauthorized\n", encoding="utf-8")
+        candidate = self.commit_candidate()
+        self.replace_commit_tree(candidate, self.base, self.base)
+        self.git("reset", "--mixed", "-q", "HEAD")
+        (self.repo / "outside.txt").unlink()
+        self.assertEqual("", self.git("status", "--porcelain"))
+        self.assertNotEqual("PASS", self.verify(candidate, [], [])["scope_status"])
+
+    def test_replace_02_authorized_diff_uses_original_candidate(self):
+        (self.repo / "allowed.txt").write_text("authorized\n", encoding="utf-8")
+        candidate = self.commit_candidate()
+        self.replace_commit_tree(candidate, self.base, self.base)
+        result = self.verify(candidate, ["allowed.txt"], ["allowed.txt"])
+        self.assertEqual("PASS", result["scope_status"])
+        self.assertEqual(["allowed.txt"], result["actual_changed_paths"])
+
+    def test_replace_03_replaced_base_cannot_hide_diff(self):
+        (self.repo / "outside.txt").write_text("unauthorized\n", encoding="utf-8")
+        candidate = self.commit_candidate()
+        self.replace_commit_tree(self.base, candidate)
+        result = self.verify(candidate, [], [])
+        self.assertEqual("FAIL", result["scope_status"])
+        self.assertIn("outside.txt", result["violations"])
+
+    def test_replace_04_replaced_candidate_cannot_hide_symlink(self):
+        os.symlink("seed.txt", self.repo / "link")
+        candidate = self.commit_candidate()
+        self.replace_commit_tree(candidate, self.base, self.base)
+        result = self.verify(candidate, ["link"], ["link"])
+        self.assertEqual("FAIL", result["scope_status"])
+        self.assertIn("link", result["violations"])
+
+    def test_replace_05_public_validator_rejects_replaced_candidate_pass(self):
+        (self.repo / "outside.txt").write_text("unauthorized\n", encoding="utf-8")
+        candidate = self.commit_candidate()
+        self.replace_commit_tree(candidate, self.base, self.base)
+        self.git("reset", "--mixed", "-q", "HEAD")
+        (self.repo / "outside.txt").unlink()
+        payload = {
+            "task_id": "replace-05", "role": "sf-developer-high", "status": "PASS",
+            "candidate_sha": candidate, "changed_paths": [],
+            "test_case_outcomes": [{"case_id": "REPLACE-05", "status": "PASS"}],
+            "command_exit_codes": [{"command": "test", "exit_code": 0}],
+            "evidence_refs": ["receipt://replace-05"], "material_findings": [],
+            "residual_risks": [], "next_action": "review",
+        }
+        with self.assertRaisesRegex(ValueError, "without a PASS scope verification"):
+            validate_developer_result(
+                payload, repo=self.repo, expected_task_id="replace-05",
+                expected_role="sf-developer-high", expected_test_case_ids=["REPLACE-05"],
+                expected_base_sha=self.base, writable_paths=[], expected_candidate_sha=candidate,
+                fixture_policy_by_case={"REPLACE-05": None},
+            )
+
+    def test_replace_06_leaves_replace_refs_and_index_unchanged(self):
+        candidate = self.commit_candidate("empty")
+        self.replace_commit_tree(candidate, self.base, self.base)
+        before_refs = self.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/replace")
+        before_index = (self.repo / ".git" / "index").read_bytes()
+        self.verify(candidate, [], [])
+        self.assertEqual(before_refs, self.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/replace"))
+        self.assertEqual(before_index, (self.repo / ".git" / "index").read_bytes())
+
+    def test_graft_01_blocks_graft_file_and_override_environment(self):
+        graft = self.repo / ".git" / "info" / "grafts"
+        graft.write_text("", encoding="utf-8")
+        self.assertEqual("BLOCKED", self.verify(self.base, [], [])["scope_status"])
+
+    def test_graft_01_blocks_override_environment(self):
+        for name in ("GIT_GRAFT_FILE", "GIT_SHALLOW_FILE"):
+            with self.subTest(name=name), patch.dict(os.environ, {name: str(self.repo / "override")}):
+                self.assertEqual("BLOCKED", self.verify(self.base, [], [])["scope_status"])
+
     def test_index_01_and_02_block_flags_that_hide_changed_bytes(self):
         for flag in ("--assume-unchanged", "--skip-worktree"):
             with self.subTest(flag=flag):
