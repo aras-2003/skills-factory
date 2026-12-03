@@ -44,9 +44,9 @@ APPROVED_REFRESHED_SOURCE_SHA256 = {
         "adapters/skills-factory-cloud-next/src/cloud-tools.ts"
     ],
     "scripts/engineering/delegation_handoff.py": "afce4a42c6da52c4d95efc68a38becc6443eeebcb77911d2734af71a523529b8",
-    "scripts/engineering/developer_scope.py": "ee2c765e22b47ddfdaaa9a51b92f9fb56d8829be23285ed40b21a24c8ab99496",
-    "tests/test_developer_scope.py": "c860db45d5073d0d5f14a6b245a0119805180b6f34944e9c7deae9ba96b35b89",
-    "docs/governance/CODEX-SUBAGENT-PILOT.md": "cc4be598c0c8d71f78214838a23997ab0c9d57801760b4c2d02df237b900c3df",
+    "scripts/engineering/developer_scope.py": "38e0b4c42cc188f41068a36bbc8ea9c1a5352f01309f4b8da3217f34ef246966",
+    "tests/test_developer_scope.py": "c05f1c0de861b71e8a521072ea2dbe7e8f0c68ba714fb0cd39c46892b470016f",
+    "docs/governance/CODEX-SUBAGENT-PILOT.md": "9d444d556f038d58b8025cb6baad148c99f03ac19dd55097c857db4d8005ea93",
     "tests/test_delegation_handoff.py": "f4e4da504f11e8d201addb7a47e0726b7b7e6895c0e960f829a9a8564dbd7ae9",
 }
 CONSUMER_MAP_PATHS = (

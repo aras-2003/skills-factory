@@ -15,6 +15,10 @@ from typing import Any
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _SPECIAL_MODES = {b"120000", b"160000"}  # symlink and gitlink
+_REDIRECT_ENV = {
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+}
 
 
 class _GitError(Exception):
@@ -84,6 +88,18 @@ def _changed(repo: Path, base: str, candidate: str) -> tuple[set[str], set[str]]
     return paths, special
 
 
+def _check_index_flags(repo: Path) -> None:
+    records = _nul_records(_git(repo, "ls-files", "-v", "-z", "--cached", "--full-name"))
+    for record in records:
+        if len(record) < 3 or record[1:2] != b" ":
+            raise _GitError("malformed_index_output")
+        tag = record[:1]
+        if tag in {b"h", b"S", b"s"}:
+            raise _GitError("index_flags_hide_changes")
+        if tag != b"H":
+            raise _GitError("unknown_index_status")
+
+
 def _working_paths(repo: Path) -> list[str]:
     records = _nul_records(_git(repo, "-c", "status.renames=false", "status", "--porcelain=v1",
                                 "-z", "--untracked-files=all", "--ignore-submodules=none"))
@@ -116,7 +132,8 @@ def verify_candidate_scope(
 
     A trailing slash grants a directory and its descendants; a path without it
     grants exactly that file. Changed symlinks and submodules fail closed. Dirty
-    tracked/untracked work blocks verification; Git-ignored files are excluded.
+    tracked/untracked work and index flags that hide changes block verification;
+    Git-ignored files are excluded.
     The verifier never follows links or authenticates the supplied task receipt.
     """
     if not isinstance(base_sha, str) or not _SHA.fullmatch(base_sha):
@@ -136,6 +153,8 @@ def verify_candidate_scope(
     }
     root = Path(repo)
     try:
+        if any(name in os.environ for name in _REDIRECT_ENV):
+            raise _GitError("git_environment_redirect")
         top = Path(os.fsdecode(_git(root, "rev-parse", "--show-toplevel").strip())).resolve()
         if top != root.resolve():
             raise _GitError("repository_root_mismatch")
@@ -147,6 +166,7 @@ def verify_candidate_scope(
         if head != candidate_sha:
             result["violations"].append("HEAD")
             return result
+        _check_index_flags(root)
         result["working_tree_paths"] = _working_paths(root)
         if result["working_tree_paths"]:
             result["violations"].append("working_tree_dirty")

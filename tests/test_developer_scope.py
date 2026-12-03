@@ -126,6 +126,13 @@ class DeveloperScopeTests(unittest.TestCase):
         self.assertEqual("BLOCKED", result["scope_status"])
         self.assertEqual("PASS", self.verify(self.base, [], [])["scope_status"])
 
+    def test_index_04_git_environment_redirect_blocks_verification(self):
+        for name in developer_scope._REDIRECT_ENV:
+            with self.subTest(name=name), patch.dict(os.environ, {name: "redirect"}):
+                result = self.verify(self.base, [], [])
+                self.assertEqual("BLOCKED", result["scope_status"])
+                self.assertIn("git_environment_redirect", result["violations"])
+
     def test_index_05_public_validator_rejects_pass_with_hidden_edit(self):
         self.git("update-index", "--assume-unchanged", "seed.txt")
         (self.repo / "seed.txt").write_text("hidden\n", encoding="utf-8")
