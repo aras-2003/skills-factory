@@ -200,13 +200,15 @@ create table public.dr_raw_observations (
 );
 create function public.dr_raw_guard_v01() returns trigger language plpgsql security invoker set search_path='' as $$
 begin
- if not exists (select 1 from public.dr_metric_catalog m where m.metric_code=new.metric_code and m.layer='L0' and m.legacy_indicator_code is null and m.unit=new.unit) then
+ if not exists (select 1 from public.dr_metric_catalog m where m.metric_code=new.metric_code and m.layer='L0' and m.legacy_indicator_code is null and (m.unit=new.unit or (m.unit='variant_unit' and new.unit in ('currency','currency_per_share','percent','percentage_points','ratio','index_points','shares')))) then
   raise exception 'invalid raw metric/unit or existing legacy canonical series';
  end if;
  if not exists (select 1 from public.dr_source_contracts s where s.source_contract_id=new.source_contract_id and s.metric_code=new.metric_code and s.storage_status='APPROVED' and s.approved_at<=new.retrieved_at and (s.valid_until is null or s.valid_until>=new.retrieved_at)) then
   raise exception 'source storage right not approved';
  end if;
- if new.period_end > (new.retrieved_at at time zone 'UTC')::date then raise exception 'future period'; end if;
+ if new.period_end > (new.retrieved_at at time zone 'UTC')::date and new.metric_code not in ('CONSENSUS_EPS','CONSENSUS_REVENUE','CONSENSUS_EBITDA','CONSENSUS_FCF','GUIDANCE_LOW','GUIDANCE_HIGH','SCENARIO_BASE_FAIR_VALUE','SCENARIO_BEAR_FAIR_VALUE') then raise exception 'future actual period'; end if;
+ -- A future fiscal period is valid only for a dated expectation, never an actual.
+ if new.unit in ('currency','currency_per_share','currency_per_unit') and nullif(new.currency,'') is null then raise exception 'currency required'; end if;
  return new;
 end $$;
 create trigger dr_raw_guard before insert on public.dr_raw_observations for each row execute function public.dr_raw_guard_v01();
@@ -219,6 +221,14 @@ create table public.dr_technical_observations (
  unique(metric_code,scope_key,variant_key,as_of,method_version,input_fingerprint),
  check(available_at<=as_of)
 );
+create function public.dr_technical_guard_v01() returns trigger language plpgsql security invoker set search_path='' as $
+begin
+ if not exists (select 1 from public.dr_metric_catalog m where m.metric_code=new.metric_code and m.layer='L1' and m.legacy_indicator_code is null and m.unit=new.unit) then
+  raise exception 'invalid technical metric/unit or existing legacy canonical series';
+ end if;
+ return new;
+end $;
+create trigger dr_technical_guard before insert on public.dr_technical_observations for each row execute function public.dr_technical_guard_v01();
 create table public.dr_technical_lineage (
  lineage_id bigint generated always as identity primary key, tech_id bigint not null references public.dr_technical_observations(tech_id),
  raw_id bigint references public.dr_raw_observations(raw_id), legacy_observation_id bigint references public.market_observations(observation_id),
@@ -257,7 +267,7 @@ do $$ declare t text; begin
   execute format('create trigger dr_append_only before update or delete on public.%I for each row execute function public.dr_reject_mutation_v01()',t);
  end loop;
 end $$;
-revoke execute on function public.dr_raw_guard_v01() from public,anon,authenticated;
+revoke execute on function public.dr_raw_guard_v01(),public.dr_technical_guard_v01() from public,anon,authenticated;
 revoke execute on function public.dr_reject_mutation_v01() from public,anon,authenticated;
 -- No activation, approval, data ingestion, MSS writes, scheduler changes or historical data changes in this migration.
 commit;
