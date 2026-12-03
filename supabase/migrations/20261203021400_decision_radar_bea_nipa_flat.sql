@@ -19,7 +19,7 @@ begin
  h:=encode(sha256(convert_to(p_content,'UTF8')),'hex');
  for x in select regexp_matches(p_content,pat,'g') loop
  if scale=1 then d:=make_date(2026,x[2]::int,1); e:=(d+interval '1 month -1 day')::date;
- else d:=make_date(2026,(x[2]::int-1)*3+1,1); e:=(d+interval '3 months-1 day')::date; end if;
+ else d:=make_date(2026,(x[2]::int-1)*3+1,1); e:=(d+interval '3 months -1 day')::date; end if;
  val:=replace(x[3],',','')::numeric*scale;
  if val<=0 then raise exception 'invalid BEA level'; end if;
  select * into prev from public.dr_raw_observations where source_contract_id=p_source and metric_code=s.metric_code and scope_key='US' and variant_key=variant and period_end=e and release_id='BEA-20261125' order by revision desc limit 1;
