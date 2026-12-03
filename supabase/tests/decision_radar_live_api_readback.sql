@@ -1,0 +1,41 @@
+-- Isolated TEST only. Live-data readback; test mutations rolled back.
+begin;
+do $$
+declare src bigint; rr public.dr_ingestion_runs%rowtype; a public.dr_raw_observations%rowtype; p text; r jsonb; blocked boolean; n int; rid bigint;
+begin
+ if not exists(select 1 from public.system_config where key='canonical_backend' and value->>'environment'='TEST') then raise exception 'TEST only'; end if;
+ select * into strict rr from public.dr_ingestion_runs where run_id='DR-TEST-BLS-API-20261203-01';
+ select source_contract_id into strict src from public.dr_source_contracts where metric_code='BLS_PAYROLLS_LEVEL' and access_method='BLS_API_V1_GET';
+ select * into strict a from public.dr_raw_observations where source_contract_id=src and period_start='2026-10-01' and revision=1;
+ p:='{"status":"REQUEST_SUCCEEDED","Results":{"series":[{"seriesID":"CES0000000001","data":[{"year":"2026","period":"M10","value":"159293","footnotes":[]}]}]}}';
+ r:=public.dr_ingest_bls_api_v01(rr.run_id,src,p,a.retrieved_at);
+ if (r->>'inserted')::int<>0 or (r->>'reused')::int<>1 or (r->>'verified_pit')::int<>1 or (r->'raw_ids'->>0)::bigint<>a.raw_id then raise exception 'API duplicate changed raw ID: %',r; end if;
+ blocked:=false;
+ begin perform public.dr_ingest_bls_api_v01(rr.run_id,src,replace(p,'CES0000000001','LNS14000000'),a.retrieved_at);
+ exception when raise_exception then blocked:=true; end;
+ if not blocked then raise exception 'wrong series accepted'; end if;
+ blocked:=false;
+ begin perform public.dr_ingest_bls_api_v01(rr.run_id,src,replace(p,'"M10"','"M12"'),a.retrieved_at);
+ exception when raise_exception then blocked:=true; end;
+ if not blocked then raise exception 'future month accepted'; end if;
+ select count(*) into n from public.dr_raw_asof_v01('BLS_PAYROLLS_LEVEL','US','SA',src,rr.as_of);
+ if n<>4 then raise exception 'unknown-publication observations counted in PIT'; end if;
+ select source_contract_id into strict src from public.dr_source_contracts where metric_code='UST_REAL_10Y' and access_method='TREASURY_STATIC_XML_GET';
+ select * into strict rr from public.dr_ingestion_runs where run_id='DR-TEST-TREASURY-STATIC-20261203-01';
+ select * into strict a from public.dr_raw_observations where source_contract_id=src and period_start='2026-12-02' and revision=1;
+ p:='<QR_TIPS_R-EBB><LIST_G_NEW_DATE><G_NEW_DATE><TIPS_CURVE_DATE>02-DEC-26</TIPS_CURVE_DATE><LIST_G_TC_5YEAR><G_TC_5YEAR><TC_10YEAR>2.910988</TC_10YEAR></G_TC_5YEAR></LIST_G_TC_5YEAR></G_NEW_DATE></LIST_G_NEW_DATE></QR_TIPS_R-EBB>';
+ r:=public.dr_ingest_treasury_static_v01(rr.run_id,src,p,a.retrieved_at);
+ if (r->>'inserted')::int<>0 or (r->>'reused')::int<>1 or (r->'raw_ids'->>0)::bigint<>a.raw_id then raise exception 'Treasury duplicate changed raw ID'; end if;
+ select count(*) into n from public.dr_raw_asof_v01('UST_REAL_10Y','US','REAL_PAR_STATIC',src,rr.as_of);
+ if n<>0 then raise exception 'unknown publication leaked'; end if;
+ blocked:=false;
+ begin perform public.dr_ingest_treasury_static_v01(rr.run_id,src,'<!DOCTYPE x>'||p,a.retrieved_at);
+ exception when raise_exception then blocked:=true; end;
+ if not blocked then raise exception 'unsafe XML accepted'; end if;
+ r:=public.dr_run_dr02_v01('DR-TEST-MACRO-COMBINED-20261203-01');
+ if r->>'idempotent_readback' is distinct from 'true' or r->>'value' is not null or r->>'status' is distinct from 'DATA_GAP' then raise exception 'DR02 result changed on replay'; end if;
+ if (r#>>'{component_detail,resolved_inputs,PAYROLLS_3M_AVG}')::numeric is distinct from 137::numeric or (r#>>'{component_detail,resolved_inputs,IP_3M_ANNUALIZED}')::numeric is distinct from 0::numeric then raise exception 'combined resolved inputs mismatch'; end if;
+ r:=public.dr_run_dr03_v01('DR-TEST-MACRO-COMBINED-20261203-01');
+ if r->>'idempotent_readback' is distinct from 'true' or r->>'value' is not null or r#>>'{component_detail,evidence,UST_REAL_10Y,state}' is distinct from 'RAW_NOT_PIT_ELIGIBLE' then raise exception 'DR03 diagnostic incorrectly scored'; end if;
+end $$;
+rollback;
