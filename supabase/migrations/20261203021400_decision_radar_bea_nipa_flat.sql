@@ -38,7 +38,7 @@ begin
  select value into bv from public.dr_raw_observations where raw_id=any(ids) and period_end=(select max(period_end) from public.dr_raw_observations where raw_id=any(ids) and period_end<latest);
  -- Independent cross-check against the BEA published rounded GDP q/q and PCE m/m.
  check_rate:=case when scale=1 then (lv/bv-1)*100 else (power(lv/bv,4)-1)*100 end;
- if round(check_rate,1)<>case when scale=1 then 0.3 else 4.3 end then raise exception 'BEA published-rate cross-check failed'; end if;
+ if round(check_rate,1)<>(case when scale=1 then 0.3 else 4.3 end) then raise exception 'BEA published-rate cross-check failed'; end if;
  return jsonb_build_object('raw_ids',ids,'latest_period',latest,'variant',variant,'published_at',p_last_modified,'sha256',h,'published_rate_crosscheck',round(check_rate,1));
 end $$;
 revoke execute on function public.dr_ingest_bea_nipa_20261125_v01(text,bigint,text,timestamptz,timestamptz) from public,anon,authenticated;
