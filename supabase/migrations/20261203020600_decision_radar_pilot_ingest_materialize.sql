@@ -56,7 +56,7 @@ begin
  if r->>'state'<>'CALCULATED_PILOT' or r->>'value' is null then return r; end if;
  -- A conservative age ceiling; release-specific calendar freshness still required before activation.
  if (run.as_of at time zone 'UTC')::date-(r->>'period_end')::date>
- case when m.cadence='MONTHLY' then 50 when m.cadence='WEEKLY' then 18 else 150 end then
+ (case when m.cadence='MONTHLY' then 50 when m.cadence='WEEKLY' then 18 else 150 end) then
   return r||jsonb_build_object('state','DATA_GAP','reason','STALE_PERIOD','value',null);
  end if;
  fp:=md5(concat_ws('|',p_code,p_scope,p_variant,'DR-L1-0.1',r->>'period_end',(r->'raw_ids')::text));
