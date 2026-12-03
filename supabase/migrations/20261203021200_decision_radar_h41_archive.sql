@@ -23,7 +23,7 @@ begin
  r:=regexp_match(cell,'([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4})');
  if strpos(cell,'Week ended')=0 or r is null or to_date(r[1],'Mon DD, YYYY')<>p_week_end then raise exception 'week-end mismatch'; end if;
  -- IDs are anchored to the actual row label, allowing table row shifts.
- r:=regexp_match(p_html,'id="(t2r[0-9]+)c1"[^>]*>[^<]*(?:<[^>]+>[^<]*)*?Reserve balances with Federal Reserve Banks</span>');
+ select regexp_match(z,'id="(t2r[0-9]+)c1"') into r from unnest(string_to_array(p_html,'</td>')) z where strpos(z,'Reserve balances with Federal Reserve Banks')>0 and z~'id="t2r[0-9]+c1"' limit 1;
  if r is null then raise exception 'reserve balance row missing'; end if;
  labelcell:=split_part(split_part(p_html,'id="'||r[1]||'c1"',2),'</td>',1);
  if strpos(labelcell,'Reserve balances with Federal Reserve Banks')=0 then raise exception 'reserve label mismatch'; end if;
