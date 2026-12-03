@@ -33,9 +33,9 @@ begin
  if p_dr='DR01' then return jsonb_build_object('status','USE_CANONICAL_MSS','value',null); end if;
  if p_dr='DR09_EXIT' then
   -- Same trend/fundamental grouping as entry; all three domains required, no averaging away warnings.
-  if not (p_gates @> '{"pit_verified":true,"scope_verified":true,"profile_verified":true,"policy_thesis_verified":true}') then
+  if not coalesce(p_gates @> '{"pit_verified":true,"scope_verified":true,"profile_verified":true,"policy_thesis_verified":true}',false) then
    return jsonb_build_object('status','DATA_GAP','value',null,'lower_bound',0,'upper_bound',100,'coverage',0); end if;
-  if not (jsonb_typeof(p_inputs->'DISTANCE_MA50')='number' and jsonb_typeof(p_inputs->'MA50_CHANGE20')='number' and jsonb_typeof(p_inputs->'DR06_ISSUER')='number' and jsonb_typeof(p_inputs->'DR07_ISSUER')='number' and jsonb_typeof(p_inputs->'MSS_TODAY')='number') then
+  if not coalesce(jsonb_typeof(p_inputs->'DISTANCE_MA50')='number' and jsonb_typeof(p_inputs->'MA50_CHANGE20')='number' and jsonb_typeof(p_inputs->'DR06_ISSUER')='number' and jsonb_typeof(p_inputs->'DR07_ISSUER')='number' and jsonb_typeof(p_inputs->'MSS_TODAY')='number',false) then
    return jsonb_build_object('status','DATA_GAP','value',null,'lower_bound',0,'upper_bound',100,'coverage',0); end if;
   trend:=(public.dr_normalize_v01((p_inputs->>'DISTANCE_MA50')::numeric,array[-10,-5,0,5,10]::numeric[])+public.dr_normalize_v01((p_inputs->>'MA50_CHANGE20')::numeric,array[-5,-2,0,2,5]::numeric[]))/2;
   fundamentals:=((p_inputs->>'DR06_ISSUER')::numeric+(p_inputs->>'DR07_ISSUER')::numeric)/2; mss:=(p_inputs->>'MSS_TODAY')::numeric;
