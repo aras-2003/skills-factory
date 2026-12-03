@@ -1,0 +1,215 @@
+{
+  "version": "0.1",
+  "status": "REVIEW_ONLY",
+  "note": "Do not treat as authorization or ingest approved rows automatically. Treasury spread approval is not approval for individual yields.",
+  "candidates": [
+    {
+      "metric": "UST_3M",
+      "series": "BC_3MONTH",
+      "provider": "US Treasury",
+      "method": "TREASURY_XML_MONTH_GET",
+      "endpoint": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml",
+      "variant": "NOMINAL_PAR",
+      "unit": "percent",
+      "evidence": [
+        "https://home.treasury.gov/treasury-daily-interest-rate-xml-feed",
+        "https://home.treasury.gov/developer-notice-xml-changes"
+      ],
+      "status": "NEEDS_VALIDATION"
+    },
+    {
+      "metric": "UST_2Y",
+      "series": "BC_2YEAR",
+      "provider": "US Treasury",
+      "method": "TREASURY_XML_MONTH_GET",
+      "endpoint": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml",
+      "variant": "NOMINAL_PAR",
+      "unit": "percent",
+      "evidence": [
+        "https://home.treasury.gov/treasury-daily-interest-rate-xml-feed",
+        "https://home.treasury.gov/developer-notice-xml-changes"
+      ],
+      "status": "NEEDS_VALIDATION"
+    },
+    {
+      "metric": "UST_10Y",
+      "series": "BC_10YEAR",
+      "provider": "US Treasury",
+      "method": "TREASURY_XML_MONTH_GET",
+      "endpoint": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml",
+      "variant": "NOMINAL_PAR",
+      "unit": "percent",
+      "evidence": [
+        "https://home.treasury.gov/treasury-daily-interest-rate-xml-feed",
+        "https://home.treasury.gov/developer-notice-xml-changes"
+      ],
+      "status": "NEEDS_VALIDATION"
+    },
+    {
+      "metric": "UST_30Y",
+      "series": "BC_30YEAR",
+      "provider": "US Treasury",
+      "method": "TREASURY_XML_MONTH_GET",
+      "endpoint": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml",
+      "variant": "NOMINAL_PAR",
+      "unit": "percent",
+      "evidence": [
+        "https://home.treasury.gov/treasury-daily-interest-rate-xml-feed",
+        "https://home.treasury.gov/developer-notice-xml-changes"
+      ],
+      "status": "NEEDS_VALIDATION"
+    },
+    {
+      "metric": "UST_REAL_10Y",
+      "series": "TC_10YEAR",
+      "provider": "US Treasury",
+      "method": "TREASURY_XML_MONTH_GET",
+      "endpoint": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml",
+      "variant": "REAL_PAR",
+      "unit": "percent",
+      "evidence": [
+        "https://home.treasury.gov/treasury-daily-interest-rate-xml-feed",
+        "https://home.treasury.gov/developer-notice-xml-changes"
+      ],
+      "status": "NEEDS_VALIDATION"
+    },
+    {
+      "metric": "BLS_UNEMPLOYMENT_RATE",
+      "series": "LNS14000000",
+      "unit": "percent",
+      "provider": "BLS",
+      "method": "BLS_PUBLIC_API_V1_POST",
+      "endpoint": "https://api.bls.gov/publicAPI/v1/timeseries/data/",
+      "variant": "SA",
+      "evidence": [
+        "https://www.bls.gov/opub/copyright-information.htm",
+        "https://www.bls.gov/developers/termsOfService.htm",
+        "https://www.bls.gov/bls/api_features.htm",
+        "https://www.bls.gov/developers/api_signature_v2.htm"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Public-domain original BLS data; respect API limits, source citation and retrieval date, attribution disclaimer. Verify actual series metadata and vintage."
+    },
+    {
+      "metric": "BLS_PAYROLLS_LEVEL",
+      "series": "CES0000000001",
+      "unit": "thousands",
+      "provider": "BLS",
+      "method": "BLS_PUBLIC_API_V1_POST",
+      "endpoint": "https://api.bls.gov/publicAPI/v1/timeseries/data/",
+      "variant": "SA",
+      "evidence": [
+        "https://www.bls.gov/opub/copyright-information.htm",
+        "https://www.bls.gov/developers/termsOfService.htm",
+        "https://www.bls.gov/bls/api_features.htm",
+        "https://www.bls.gov/developers/api_signature_v2.htm"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Public-domain original BLS data; respect API limits, source citation and retrieval date, attribution disclaimer. Verify actual series metadata and vintage."
+    },
+    {
+      "metric": "BLS_CPI_LEVEL",
+      "series": "CUSR0000SA0",
+      "unit": "index_points",
+      "provider": "BLS",
+      "method": "BLS_PUBLIC_API_V1_POST",
+      "endpoint": "https://api.bls.gov/publicAPI/v1/timeseries/data/",
+      "variant": "SA",
+      "evidence": [
+        "https://www.bls.gov/opub/copyright-information.htm",
+        "https://www.bls.gov/developers/termsOfService.htm",
+        "https://www.bls.gov/bls/api_features.htm",
+        "https://www.bls.gov/developers/api_signature_v2.htm"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Public-domain original BLS data; respect API limits, source citation and retrieval date, attribution disclaimer. Verify actual series metadata and vintage."
+    },
+    {
+      "metric": "BLS_CORE_CPI_LEVEL",
+      "series": "CUSR0000SA0L1E",
+      "unit": "index_points",
+      "provider": "BLS",
+      "method": "BLS_PUBLIC_API_V1_POST",
+      "endpoint": "https://api.bls.gov/publicAPI/v1/timeseries/data/",
+      "variant": "SA",
+      "evidence": [
+        "https://www.bls.gov/opub/copyright-information.htm",
+        "https://www.bls.gov/developers/termsOfService.htm",
+        "https://www.bls.gov/bls/api_features.htm",
+        "https://www.bls.gov/developers/api_signature_v2.htm"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Public-domain original BLS data; respect API limits, source citation and retrieval date, attribution disclaimer. Verify actual series metadata and vintage."
+    },
+    {
+      "metric": "BEA_PCE_PRICE_INDEX",
+      "provider": "BEA",
+      "series_hint": "NIPA table 2.8.4 PCE price index",
+      "evidence": [
+        "https://www.bea.gov/help/faq/147"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Exact machine series, permitted storage method, release vintage and live retrieval must be verified before approval."
+    },
+    {
+      "metric": "BEA_CORE_PCE_PRICE_INDEX",
+      "provider": "BEA",
+      "series_hint": "NIPA table 2.8.4 excluding food and energy",
+      "evidence": [
+        "https://www.bea.gov/help/faq/147"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Exact machine series, permitted storage method, release vintage and live retrieval must be verified before approval."
+    },
+    {
+      "metric": "BEA_REAL_GDP",
+      "provider": "BEA",
+      "series_hint": "NIPA real GDP chained dollars SAAR",
+      "evidence": [
+        "https://www.bea.gov/help/faq/147"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Exact machine series, permitted storage method, release vintage and live retrieval must be verified before approval."
+    },
+    {
+      "metric": "FED_INDUSTRIAL_PRODUCTION",
+      "provider": "Federal Reserve Board",
+      "series_hint": "G.17 total industrial production SA",
+      "evidence": [
+        "https://www.federalreserve.gov/releases/g17/download.htm"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Exact machine series, permitted storage method, release vintage and live retrieval must be verified before approval."
+    },
+    {
+      "metric": "FED_RESERVE_BALANCES",
+      "provider": "Federal Reserve Board",
+      "series_hint": "H.4.1 reserve balances at Federal Reserve Banks, weekly",
+      "evidence": [
+        "https://www.federalreserve.gov/datadownload/Choose.aspx?rel=H41"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Exact machine series, permitted storage method, release vintage and live retrieval must be verified before approval."
+    },
+    {
+      "metric": "NFCI",
+      "provider": "Chicago Fed",
+      "series_hint": "NFCI vintage, direct source",
+      "evidence": [
+        "https://www.chicagofed.org/research/data/nfci/current-data"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Exact machine series, permitted storage method, release vintage and live retrieval must be verified before approval."
+    },
+    {
+      "metric": "DOL_INITIAL_CLAIMS",
+      "provider": "US Department of Labor",
+      "series_hint": "Weekly initial claims, seasonally adjusted",
+      "evidence": [
+        "https://www.dol.gov/ui/data.pdf"
+      ],
+      "status": "NEEDS_VALIDATION",
+      "note": "Exact machine series, permitted storage method, release vintage and live retrieval must be verified before approval."
+    }
+  ]
+}
