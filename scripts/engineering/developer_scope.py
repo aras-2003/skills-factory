@@ -18,6 +18,7 @@ _SPECIAL_MODES = {b"120000", b"160000"}  # symlink and gitlink
 _REDIRECT_ENV = {
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+    "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
 }
 
 
@@ -28,6 +29,8 @@ class _GitError(Exception):
 def _git(repo: Path, *arguments: str) -> bytes:
     env = dict(os.environ)
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    # Ref replacement is local mutable metadata, not the pinned commit's content.
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     try:
         result = subprocess.run(
             ["git", "-C", str(repo), *arguments],
@@ -100,6 +103,25 @@ def _check_index_flags(repo: Path) -> None:
             raise _GitError("unknown_index_status")
 
 
+def _check_history_overrides(repo: Path) -> None:
+    # Git's path resolution handles linked worktrees and shared common dirs.
+    # A graft or shallow boundary changes ancestry independently of the SHA.
+    for name in ("info/grafts", "shallow"):
+        raw = _git(repo, "rev-parse", "--git-path", name)
+        if not raw.endswith(b"\n") or b"\0" in raw:
+            raise _GitError("malformed_git_path")
+        path = Path(os.fsdecode(raw[:-1]))
+        if not path.is_absolute():
+            path = repo / path
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise _GitError("history_override_unreadable") from exc
+        raise _GitError("history_override_present")
+
+
 def _working_paths(repo: Path) -> list[str]:
     records = _nul_records(_git(repo, "-c", "status.renames=false", "status", "--porcelain=v1",
                                 "-z", "--untracked-files=all", "--ignore-submodules=none"))
@@ -158,6 +180,7 @@ def verify_candidate_scope(
         top = Path(os.fsdecode(_git(root, "rev-parse", "--show-toplevel").strip())).resolve()
         if top != root.resolve():
             raise _GitError("repository_root_mismatch")
+        _check_history_overrides(root)
         for revision in (base_sha, candidate_sha):
             resolved = _git(root, "rev-parse", "--verify", revision + "^{commit}").decode("ascii").strip()
             if resolved != revision:

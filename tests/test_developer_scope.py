@@ -134,9 +134,27 @@ class DeveloperScopeTests(unittest.TestCase):
         self.assertEqual("BLOCKED", self.verify(self.base, [], [])["scope_status"])
 
     def test_graft_01_blocks_override_environment(self):
-        for name in ("GIT_GRAFT_FILE", "GIT_SHALLOW_FILE"):
+        for name in ("GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE"):
             with self.subTest(name=name), patch.dict(os.environ, {name: str(self.repo / "override")}):
                 self.assertEqual("BLOCKED", self.verify(self.base, [], [])["scope_status"])
+
+    def test_shallow_history_is_blocked_without_modifying_metadata(self):
+        shallow = self.repo / ".git" / "shallow"
+        data = (self.base + "\n").encode()
+        shallow.write_bytes(data)
+        self.assertEqual("BLOCKED", self.verify(self.base, [], [])['scope_status'])
+        self.assertEqual(data, shallow.read_bytes())
+
+    def test_linked_worktree_blocks_shared_graft_file(self):
+        linked = Path(self.temp.name) / "linked"
+        self.git("worktree", "add", "-q", "--detach", str(linked), self.base)
+        graft = self.repo / ".git" / "info" / "grafts"
+        graft.write_text("", encoding="utf-8")
+        result = developer_scope.verify_candidate_scope(
+            linked, base_sha=self.base, candidate_sha=self.base,
+            writable_paths=[], reported_changed_paths=[])
+        self.assertEqual("BLOCKED", result['scope_status'])
+        self.assertTrue(graft.exists())
 
     def test_index_01_and_02_block_flags_that_hide_changed_bytes(self):
         for flag in ("--assume-unchanged", "--skip-worktree"):
