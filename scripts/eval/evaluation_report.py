@@ -205,9 +205,10 @@ def _expected_delta(report: dict[str, Any], calculated_score: dict[str, Any]) ->
 
 
 def _weakness_gates(weaknesses: list[dict[str, Any]]) -> list[str]:
-    """Use each significant weakness's position in the original report."""
-    return [f"weakness:{idx}" for idx, weakness in enumerate(weaknesses, 1)
-            if weakness.get("severity") in {"critical", "high"}]
+    """Use the historical v1 index among high/critical weaknesses only."""
+    significant = (weakness for weakness in weaknesses
+                   if weakness.get("severity") in {"critical", "high"})
+    return [f"weakness:{idx}" for idx, _ in enumerate(significant, 1)]
 
 
 def calculate_report(report: dict[str, Any]) -> dict[str, Any]:

@@ -86,8 +86,8 @@ class EvaluationReportTests(unittest.TestCase):
         self.assertTrue(any("SHA-256" in error for error in report.validate_report(changed)))
 
     def test_calculated_mixed_severity_weakness_gates_validate_and_keep_explicit_gate(self):
-        # U2-WEAKNESS-01: a low severity row must not shift a high row's identity
-        # between calculation and validation. Existing external gates survive.
+        # U2-WEAKNESS-01: low severity rows do not receive a gate index.
+        # Calculation and validation agree; explicit external gates survive.
         candidate = copy.deepcopy(self.example)
         row = {"dimension": candidate["assertions"][0]["dimension"],
                "finding": "Synthetic finding", "case_ids": [candidate["cases"][0]["case_id"]],
@@ -98,11 +98,11 @@ class EvaluationReportTests(unittest.TestCase):
         candidate["decision"]["blocking_gates"] = ["manual:review"]
         candidate.update(report.calculate_report(candidate))
         self.assertIn("manual:review", candidate["decision"]["blocking_gates"])
-        self.assertIn("weakness:2", candidate["decision"]["blocking_gates"])
+        self.assertIn("weakness:1", candidate["decision"]["blocking_gates"])
         self.assertEqual([], report.validate_report(candidate))
 
     def test_calculated_high_low_critical_weakness_gates_validate(self):
-        # U2-WEAKNESS-02: each gate identifies its original weakness row.
+        # U2-WEAKNESS-02: gates identify positions in the filtered high/critical list.
         candidate = copy.deepcopy(self.example)
         row = {"dimension": candidate["assertions"][0]["dimension"],
                "finding": "Synthetic finding", "case_ids": [candidate["cases"][0]["case_id"]],
@@ -111,8 +111,34 @@ class EvaluationReportTests(unittest.TestCase):
         candidate["weaknesses"] = [row, dict(row, severity="low"), dict(row, severity="critical")]
         candidate["weaknesses_empty_reason"] = None
         candidate.update(report.calculate_report(candidate))
-        self.assertEqual(["weakness:1", "weakness:3"], candidate["decision"]["blocking_gates"])
+        self.assertEqual(["weakness:1", "weakness:2"], candidate["decision"]["blocking_gates"])
         self.assertEqual([], report.validate_report(candidate))
+
+    def test_historical_v1_filtered_weakness_gate_remains_valid(self):
+        # U2-WEAKNESS-COMPAT-01: synthetic report using historical v1 semantics.
+        candidate = copy.deepcopy(self.example)
+        row = {"dimension": candidate["assertions"][0]["dimension"],
+               "finding": "Synthetic finding", "case_ids": [candidate["cases"][0]["case_id"]],
+               "evidence_refs": [candidate["evidence_receipts"][0]["sha256"]],
+               "severity": "low", "cause_status": "observed"}
+        candidate["weaknesses"] = [row, dict(row, severity="high")]
+        candidate["weaknesses_empty_reason"] = None
+        candidate.update(report.calculate_report(candidate))
+        candidate["decision"]["blocking_gates"] = ["weakness:1"]
+        self.assertEqual([], report.validate_report(candidate))
+
+    def test_original_row_index_alone_is_not_accepted_as_legacy_gate(self):
+        # U2-WEAKNESS-COMPAT-02: prior inconsistent calculation is not reinterpreted.
+        candidate = copy.deepcopy(self.example)
+        row = {"dimension": candidate["assertions"][0]["dimension"],
+               "finding": "Synthetic finding", "case_ids": [candidate["cases"][0]["case_id"]],
+               "evidence_refs": [candidate["evidence_receipts"][0]["sha256"]],
+               "severity": "low", "cause_status": "observed"}
+        candidate["weaknesses"] = [row, dict(row, severity="high")]
+        candidate["weaknesses_empty_reason"] = None
+        candidate.update(report.calculate_report(candidate))
+        candidate["decision"]["blocking_gates"] = ["weakness:2"]
+        self.assertTrue(any("decision:" in error for error in report.validate_report(candidate)))
 
     def test_comparator_requires_matching_runtime_profile_evalset_and_final_score(self):
         candidate = copy.deepcopy(self.example)
