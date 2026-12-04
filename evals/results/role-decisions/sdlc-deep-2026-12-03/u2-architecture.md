@@ -1,0 +1,7 @@
+# #619 U2 architecture — A3 COMPOSE
+
+Source `a5b7f3fe5b6d37aaa1758bddb070dd53c8cdace9`; requested sf-architect / gpt-6.2-sol high; host-observed model and effort UNKNOWN.
+
+Compose a local offline adapter around existing update, receipt and Evaluation Report v1 contracts, preserving closed schemas and existing CLI behavior. Independently validate evidence, candidate/source/artifact identity, provenance lineage and frozen input, rubric, grader, assertion and runtime semantics. Derive a numeric comparator only from a separately recalculated, fully comparable baseline; missing or mismatched facts produce null delta with reason and BLOCKED. Case verdicts cannot invent assertion grades. Required missing/failed/blocked evidence, lineage, security or license review prevents acceptance regardless of score; output remains NOT_AUTHORIZED. Current UNKNOWN provenance requires synthetic positive fixtures and cannot prove real acceptance.
+
+Consumers: receipt validation, v1 report, U1 report, provenance registry, tests and CLI; future U3 is UNKNOWN. Rollback removes the adapter without changing closed schemas or historical evidence; suspend U3 if dependent until reverified. Existing weakness gate indices differ between report calculation and validation for mixed severities; test and fix consistently if affected. Independent testing and review on exact SHA required. No runtime or production claim.

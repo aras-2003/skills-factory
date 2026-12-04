@@ -39,6 +39,16 @@ For example, record infrastructure deferrals with `--status NOT_RUN --execution-
 
 An assisted run cannot be recorded as PASS.
 
+## Evaluation Report v1 weakness gates
+
+A `weakness:N` gate identifies the Nth high or critical weakness, counted after
+filtering out lower severities. Calculation and validation use this existing v1
+convention. Older calculations that used the original unfiltered row position can
+produce invalid mixed-severity reports. Preserve historical evidence and decisions;
+if such a report must be used again, investigate and recalculate a new report from
+its original inputs and evidence, checking any explicitly supplied blocking gates.
+Do not silently rewrite old receipts or infer a new acceptance verdict.
+
 ## Commands
 
 - `python scripts/eval/validate_isolation.py`
