@@ -188,6 +188,11 @@ class U2LineageTests(unittest.TestCase):
                                       trusted_registry_sha256=self.registry_pin if registry_pin is None else registry_pin,
                                       trusted_evidence_pins=self.pins if pins is None else pins)
 
+    def assert_blocked(self, result, reason):
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertIn(reason, result["reasons"])
+        self.assertEqual("NOT_AUTHORIZED", result["authorization_state"])
+
     def test_all_four_classes_accept_fully_bound_synthetic_sources(self):
         for name in ("own", "imported", "demo-skill", "composed"):
             with self.subTest(name=name):
@@ -198,45 +203,54 @@ class U2LineageTests(unittest.TestCase):
         composed = self.verify("composed")
         self.assertEqual({"skills/demo/composed/SKILL.md", "skills/demo/own/SKILL.md", "skills/demo/imported/SKILL.md", "skills/demo/demo-skill/SKILL.md"},
                          set(composed["sources"]))
+        root = next(row for row in composed["lineage"] if row["source"] == "skills/demo/composed/SKILL.md")
+        self.assertEqual(["skills/demo/own/SKILL.md", "skills/demo/imported/SKILL.md"], root["components"])
+        self.assertEqual(["skills/demo/demo-skill/SKILL.md"], root["dependencies"])
+        self.assertEqual("NOT_EVALUATED", composed["consumer_impact"])
+        self.assertEqual("NOT_RUN", composed["runtime"])
 
     def test_missing_and_substituted_trust_or_external_evidence_block(self):
-        self.assertEqual("BLOCKED", self.verify("own", registry_pin="0" * 64)["status"])
-        self.assertEqual("BLOCKED", self.verify("imported", evidence={})["status"])
+        self.assert_blocked(self.verify("own", registry_pin="0" * 64), "REGISTRY_PIN_MISMATCH")
+        self.assert_blocked(self.verify("imported", evidence={}), "EXTERNAL_EVIDENCE_MISSING")
         changed = copy.deepcopy(self.evidence)
         changed["skills/demo/imported/SKILL.md"]["archive"] += b"tampered"
-        self.assertEqual("BLOCKED", self.verify("imported", evidence=changed)["status"])
+        self.assert_blocked(self.verify("imported", evidence=changed), "UPSTREAM_ARCHIVE_MISMATCH")
         changed = copy.deepcopy(self.evidence)
         changed["skills/demo/demo-skill/SKILL.md"]["change_record"]["rationale"] = "substituted"
-        self.assertEqual("BLOCKED", self.verify("demo-skill", evidence=changed)["status"])
+        self.assert_blocked(self.verify("demo-skill", evidence=changed), "EVIDENCE_PIN_MISMATCH")
         changed = copy.deepcopy(self.pins); changed["skills/demo/imported/SKILL.md"]["review_sha256"] = "0" * 64
-        self.assertEqual("BLOCKED", self.verify("imported", pins=changed)["status"])
+        self.assert_blocked(self.verify("imported", pins=changed), "EVIDENCE_PIN_MISMATCH")
 
     def test_explicit_rejection_and_rebound_false_adaptation_block(self):
         evidence = copy.deepcopy(self.evidence); pins = copy.deepcopy(self.pins)
         source = "skills/demo/imported/SKILL.md"
         evidence[source]["review"]["security_decision"] = "REJECTED"
         pins[source]["review_sha256"] = intake.canonical_digest(evidence[source]["review"])
-        self.assertEqual("BLOCKED", self.verify("imported", evidence=evidence, pins=pins)["status"])
+        self.assert_blocked(self.verify("imported", evidence=evidence, pins=pins), "INTAKE_REVIEW_NOT_APPROVED")
         evidence = copy.deepcopy(self.evidence); pins = copy.deepcopy(self.pins)
         source = "skills/demo/demo-skill/SKILL.md"
         evidence[source]["change_record"]["changes"] = []
         pins[source]["change_record_sha256"] = intake.canonical_digest(evidence[source]["change_record"])
-        self.assertEqual("BLOCKED", self.verify("demo-skill", evidence=evidence, pins=pins)["status"])
+        self.assert_blocked(self.verify("demo-skill", evidence=evidence, pins=pins), "ADAPTATION_IDENTITY_MISMATCH")
+        evidence = copy.deepcopy(self.evidence); pins = copy.deepcopy(self.pins)
+        evidence[source]["proposal"]["package_name"] = "foreign-skill"
+        pins[source]["proposal_sha256"] = intake.canonical_digest(evidence[source]["proposal"])
+        self.assert_blocked(self.verify("demo-skill", evidence=evidence, pins=pins), "ADAPTATION_IDENTITY_MISMATCH")
 
     def test_untracked_file_or_executable_bit_drift_blocks_snapshot(self):
         path = self.snapshot / "skills/demo/own/extra.py"
         path.write_text("synthetic\n")
-        self.assertEqual("BLOCKED", self.verify("own")["status"])
+        self.assert_blocked(self.verify("own"), "SOURCE_TREE_MISMATCH")
         path.unlink()
         target = self.snapshot / "skills/demo/own/SKILL.md"
         target.chmod(0o755)
-        self.assertEqual("BLOCKED", self.verify("own")["status"])
+        self.assert_blocked(self.verify("own"), "SOURCE_TREE_MISMATCH")
 
     def test_mismatched_or_unavailable_revision_blocks(self):
         lineage = importlib.import_module("scripts.security.u2_lineage")
         result = lineage.verify_lineage(self.snapshot, "0" * 40, "skills/demo/own/SKILL.md", {},
                                         trusted_registry_sha256=self.registry_pin, trusted_evidence_pins={})
-        self.assertEqual("BLOCKED", result["status"])
+        self.assert_blocked(result, "SOURCE_REVISION_MISMATCH")
 
     def test_cycle_across_component_and_dependency_edges_blocks(self):
         registry_path = self.snapshot / catalog.REGISTRY_PATH
@@ -251,7 +265,20 @@ class U2LineageTests(unittest.TestCase):
         git(self.snapshot, "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid", "commit", "-qm", "cycle")
         self.revision = git(self.snapshot, "rev-parse", "HEAD").decode().strip()
         self.registry_pin = catalog.registry_digest(registry)
-        self.assertEqual("BLOCKED", self.verify("composed")["status"])
+        self.assert_blocked(self.verify("composed"), "LINEAGE_CYCLE")
+
+    def test_pinned_registry_cannot_misstate_source_name(self):
+        registry_path = self.snapshot / catalog.REGISTRY_PATH
+        registry = yaml.safe_load(registry_path.read_text())
+        own = next(row for row in registry["records"] if row["name"] == "own")
+        own["name"] = "wrong-name"
+        registry_path.write_text(yaml.safe_dump(registry, sort_keys=True), encoding="utf-8")
+        self.assertEqual([], catalog.registry_errors(registry, self.snapshot))
+        git(self.snapshot, "add", ".")
+        git(self.snapshot, "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid", "commit", "-qm", "name mismatch")
+        self.revision = git(self.snapshot, "rev-parse", "HEAD").decode().strip()
+        self.registry_pin = catalog.registry_digest(registry)
+        self.assert_blocked(self.verify("own"), "REGISTRY_IDENTITY_MISMATCH")
 
 
 if __name__ == "__main__":
