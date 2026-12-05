@@ -90,6 +90,50 @@ class ReceiptWrapperCompatibilityTests(unittest.TestCase):
         errors = self._validate(record)
         self.assertEqual(["'unknown case id: unknown-synthetic-case'"], errors)
 
+    def test_resolved_checks_use_supplied_digests_without_file_access(self):
+        record = self._record()
+        _, definition = receipt.find_case(ROOT, record["case"]["id"])
+        resolved_case = {
+            "target": record["case"]["target"], "input_path": definition["input"],
+            "rubric_path": definition["rubric"],
+            "input_sha256": receipt.sha256_file(ROOT / definition["input"]),
+            "rubric_sha256": receipt.sha256_file(ROOT / definition["rubric"]),
+        }
+        output = {"state": "VERIFIED", "sha256": record["execution"]["actual_output_sha256"]}
+        trace = {"state": "VERIFIED", "sha256": record["execution"]["tool_trace_sha256"]}
+        identity = {"version": record["component"]["version"], "content_sha256": record["component"]["content_sha256"]}
+        with mock.patch.object(Path, "open", side_effect=AssertionError("unexpected file access")):
+            self.assertEqual([], receipt.validate_resolved_case(record["case"], resolved_case))
+            self.assertEqual([], receipt.validate_resolved_runtime_files("PASS", record["execution"], output, trace))
+            self.assertEqual([], receipt.validate_resolved_component(record["component"], identity))
+
+    def test_resolved_file_states_are_distinct_and_fail_closed(self):
+        record = self._record()
+        execution = record["execution"]
+        absent = {"state": "ABSENT", "sha256": None}
+        missing = {"state": "MISSING", "sha256": None}
+        wrong = {"state": "VERIFIED", "sha256": "0" * 64}
+        self.assertEqual(["runtime evidence output is missing", "runtime evidence tool trace digest mismatch"],
+                         receipt.validate_resolved_runtime_files("PASS", execution, missing, wrong))
+        self.assertEqual(["runtime evidence output is missing", "runtime evidence tool trace is missing"],
+                         receipt.validate_resolved_runtime_files("PASS", execution, absent, absent))
+        no_files = dict(execution, actual_output_path=None, tool_trace_path=None)
+        self.assertEqual([], receipt.validate_resolved_runtime_files("NOT_RUN", no_files, absent, absent))
+        self.assertEqual(["runtime evidence output is missing", "runtime evidence tool trace is missing"],
+                         receipt.validate_resolved_runtime_files("PASS", execution, {"state": "UNKNOWN"},
+                                                                 {"state": "UNKNOWN"}))
+
+    def test_missing_resolved_case_and_component_identity_never_match(self):
+        record = self._record()
+        self.assertEqual([
+            "stale evidence: case target mismatch", "stale evidence: input path mismatch",
+            "stale evidence: rubric path mismatch", "stale evidence: input digest mismatch",
+            "stale evidence: rubric digest mismatch",
+        ], receipt.validate_resolved_case(record["case"], {}))
+        self.assertEqual(["stale evidence: component version mismatch",
+                          "stale evidence: component content digest mismatch"],
+                         receipt.validate_resolved_component(record["component"], {}))
+
 
 if __name__ == "__main__":
     unittest.main()

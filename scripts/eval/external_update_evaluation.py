@@ -163,7 +163,10 @@ def _side(side: Any, pins: Any, plan_pin: Any, roots: Any) -> dict:
             raise _Blocked(reason)
     receipt_data = _read(side.get("receipt_path"), roots)
     output_data = _read(side.get("output_path"), roots)
-    # Only content linkage is checked here. The receipt is deliberately opaque;
+    receipt_case = _json(receipt_data).get("case")
+    if not isinstance(receipt_case, dict) or receipt_case.get("id") != plan["case_id"]:
+        raise _Blocked("RECEIPT_CASE_MISMATCH")
+    # Apart from matching the case ID, only content linkage is checked here;
     # receipt schema, source, statuses, and execution must be verified elsewhere.
     seen = set()
     for path, pin in zip(grade_paths, pins):

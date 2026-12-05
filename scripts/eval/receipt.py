@@ -351,6 +351,56 @@ def create_receipt(args: argparse.Namespace) -> dict[str, Any]:
     return record
 
 
+def validate_resolved_case(case: dict[str, Any], resolved: dict[str, Any]) -> list[str]:
+    """Compare a receipt case with an independently resolved case; performs no I/O.
+
+    The caller is responsible for authenticating the resolved definitions and
+    computing the digests from the exact intended source bytes.
+    """
+    errors = []
+    for actual, expected, message in (
+        (case.get("target"), resolved.get("target"), "stale evidence: case target mismatch"),
+        (case.get("input_path"), resolved.get("input_path"), "stale evidence: input path mismatch"),
+        (case.get("rubric_path"), resolved.get("rubric_path"), "stale evidence: rubric path mismatch"),
+        (case.get("input_sha256"), resolved.get("input_sha256"), "stale evidence: input digest mismatch"),
+        (case.get("rubric_sha256"), resolved.get("rubric_sha256"), "stale evidence: rubric digest mismatch"),
+    ):
+        if expected is None or actual != expected:
+            errors.append(message)
+    return errors
+
+
+def validate_resolved_runtime_files(status: str, execution: dict[str, Any],
+                                    output: dict[str, Any], trace: dict[str, Any]) -> list[str]:
+    """Compare file states and digests supplied by a caller; performs no I/O.
+
+    ``ABSENT`` means no path was specified, ``MISSING`` means a specified file
+    is unavailable, and ``VERIFIED`` contains the digest of bytes actually read.
+    An unknown state never validates a specified file.
+    """
+    if status not in RUNTIME_STATUSES:
+        return []
+    errors = []
+    for field, resolved, label in (("actual_output", output, "output"), ("tool_trace", trace, "tool trace")):
+        if not execution.get(field + "_path"):
+            continue  # Required output presence is enforced by the status contract.
+        if resolved.get("state") != "VERIFIED" or not resolved.get("sha256"):
+            errors.append(f"runtime evidence {label} is missing")
+        elif execution.get(field + "_sha256") != resolved["sha256"]:
+            errors.append(f"runtime evidence {label} digest mismatch")
+    return errors
+
+
+def validate_resolved_component(component: dict[str, Any], identity: dict[str, Any]) -> list[str]:
+    """Compare against caller-verified component identity; performs no I/O."""
+    errors = []
+    if identity.get("version") is None or component.get("version") != identity.get("version"):
+        errors.append("stale evidence: component version mismatch")
+    if identity.get("content_sha256") is None or component.get("content_sha256") != identity.get("content_sha256"):
+        errors.append("stale evidence: component content digest mismatch")
+    return errors
+
+
 def validate_receipt_data(
     data: dict[str, Any],
     *,
@@ -369,34 +419,26 @@ def validate_receipt_data(
         return errors + [str(exc)]
     input_path = root / current["input"]
     rubric_path = root / current["rubric"]
-    if case.get("target") != target:
-        errors.append("stale evidence: case target mismatch")
-    if case.get("input_path") != current["input"]:
-        errors.append("stale evidence: input path mismatch")
-    if case.get("rubric_path") != current["rubric"]:
-        errors.append("stale evidence: rubric path mismatch")
-    if case.get("input_sha256") != sha256_file(input_path):
-        errors.append("stale evidence: input digest mismatch")
-    if case.get("rubric_sha256") != sha256_file(rubric_path):
-        errors.append("stale evidence: rubric digest mismatch")
+    errors.extend(validate_resolved_case(case, {
+        "target": target, "input_path": current["input"], "rubric_path": current["rubric"],
+        "input_sha256": sha256_file(input_path), "rubric_sha256": sha256_file(rubric_path),
+    }))
 
     status = data.get("evaluation", {}).get("status")
     execution = data.get("execution", {})
     if status in RUNTIME_STATUSES:
-        raw_output = execution.get("actual_output_path")
-        if raw_output:
-            output_path = _resolve_stored_path(root, raw_output)
-            if output_path is None or not output_path.is_file():
-                errors.append("runtime evidence output is missing")
-            elif execution.get("actual_output_sha256") != sha256_file(output_path):
-                errors.append("runtime evidence output digest mismatch")
-        raw_trace = execution.get("tool_trace_path")
-        if raw_trace:
-            trace_path = _resolve_stored_path(root, raw_trace)
-            if trace_path is None or not trace_path.is_file():
-                errors.append("runtime evidence tool trace is missing")
-            elif execution.get("tool_trace_sha256") != sha256_file(trace_path):
-                errors.append("runtime evidence tool trace digest mismatch")
+        def resolve_file(raw: str | None) -> dict[str, str | None]:
+            if not raw:
+                return {"state": "ABSENT", "sha256": None}
+            path = _resolve_stored_path(root, raw)
+            if path is None or not path.is_file():
+                return {"state": "MISSING", "sha256": None}
+            return {"state": "VERIFIED", "sha256": sha256_file(path)}
+
+        errors.extend(validate_resolved_runtime_files(
+            status, execution, resolve_file(execution.get("actual_output_path")),
+            resolve_file(execution.get("tool_trace_path")),
+        ))
 
     scope = data.get("evidence_scope")
     if scope == "current-version" and status in RUNTIME_STATUSES:
@@ -412,20 +454,13 @@ def validate_receipt_data(
                 errors.append(str(exc))
                 errors.append(str(current_exc))
             else:
-                version_matches = component.get("version") == version
-                digest_matches = component.get("content_sha256") == digest
+                identity_errors = validate_resolved_component(component, {"version": version, "content_sha256": digest})
                 revision_matches = current_revision == identity_revision if current_revision is not None else False
-                if not (version_matches and digest_matches and revision_matches):
+                if identity_errors or not revision_matches:
                     errors.append(str(exc))
-                if not version_matches:
-                    errors.append("stale evidence: component version mismatch")
-                if not digest_matches:
-                    errors.append("stale evidence: component content digest mismatch")
+                errors.extend(identity_errors)
         else:
-            if component.get("version") != version:
-                errors.append("stale evidence: component version mismatch")
-            if component.get("content_sha256") != digest:
-                errors.append("stale evidence: component content digest mismatch")
+            errors.extend(validate_resolved_component(component, {"version": version, "content_sha256": digest}))
         runtime_artifact = data.get("runtime_artifact") or {}
         artifact_revision = runtime_artifact.get("source_revision")
         if artifact_revision and artifact_revision != identity_revision:
