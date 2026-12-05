@@ -300,6 +300,30 @@ class SyntheticImportedUpdate(unittest.TestCase):
         self.assertEqual("BLOCKED", result["status"])
         self.assertIsNone(result["comparison_delta"])
 
+    def test_integration_blocks_prompt_not_matching_frozen_input(self):
+        original = self._evaluation_receipt
+
+        def altered(side):
+            record = original(side)
+            if side is self.candidate:
+                record["execution"]["prompt"] = "entirely different task"
+            return record
+
+        with mock.patch.object(self, "_evaluation_receipt", side_effect=altered):
+            result = u2.evaluate_imported_update(**self._u2_inputs())
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertIsNone(result["comparison_delta"])
+
+    def test_integration_blocks_unpinned_registry_and_review_mutation(self):
+        inputs = self._u2_inputs()
+        inputs["registry"]["records"][0]["basis_evidence"] = ["synthetic:substituted"]
+        result = u2.evaluate_imported_update(**inputs)
+        self.assertEqual("BLOCKED", result["status"])
+        inputs = self._u2_inputs()
+        inputs["candidate"]["intake_review"]["reviewer"] = "substituted-reviewer"
+        result = u2.evaluate_imported_update(**inputs)
+        self.assertEqual("BLOCKED", result["status"])
+
     def test_integration_blocks_untracked_component_file(self):
         inputs = self._u2_inputs()
         (inputs["candidate"]["root"] / "skills/demo/extra.py").write_text("synthetic extra\n", encoding="utf-8")
