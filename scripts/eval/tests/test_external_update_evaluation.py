@@ -107,6 +107,20 @@ class ImportedUpdatePreflightTests(unittest.TestCase):
         self.assertIsNone(result["comparison_delta"])
         self.assertIsNone(result["candidate_report"])
 
+    def test_self_consistent_but_foreign_receipt_cannot_be_compared(self):
+        # A grade can be re-pinned to arbitrary bytes.  Hash agreement alone must
+        # not make an unrelated or malformed execution receipt valid U2 evidence.
+        self.receipt.write_bytes(encoded({"case": {"id": "unrelated"}}))
+        grade = json.loads(self.grade.read_text())
+        grade["receipt_sha256"] = digest(self.receipt.read_bytes())
+        self.grade.write_bytes(encoded(grade))
+        pin = digest(self.grade.read_bytes())
+        self.kwargs["trusted_grade_sha256s"] = {"baseline": [pin], "candidate": [pin]}
+        result = self._run()
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertEqual("NOT_AUTHORIZED", result["authorization_state"])
+        self.assertIsNone(result["comparison_delta"])
+
     def test_symlink_does_not_read_external_inode(self):
         outside = self.root / "external.txt"
         outside.write_bytes(b"outside")
