@@ -125,7 +125,7 @@ class SyntheticImportedUpdate(unittest.TestCase):
             case_id="synthetic-case-01", status="PASS", evidence_scope="current-version",
             source_revision=side["commit"], component="demo-skill", component_version=version,
             component_digest=digest, provider="synthetic", model_id="synthetic", reasoning="none",
-            catalog=["demo-skill"], prompt="synthetic", output=str(output), tool_trace=None,
+            catalog=["demo-skill"], prompt=(root / "evals/case.input.md").read_text(), output=str(output), tool_trace=None,
             reviewer="synthetic", assisted=False, note="Synthetic receipt: no real runtime execution.",
             tools=["synthetic"], evidence_origin="offline",
         )
@@ -210,6 +210,9 @@ class SyntheticImportedUpdate(unittest.TestCase):
         accepted["owner_decision_sha256"] = sha256(owner_path.read_bytes())
         return {**sides, "registry": copy.deepcopy(self.registry), "accepted_baseline": accepted,
                 "trusted_plan_sha256": plan_hash, "trusted_grade_sha256s": pins,
+                "trusted_registry_sha256": sha256(intake.canonical_json(self.registry)),
+                "trusted_review_sha256s": {name: sha256(intake.canonical_json(side["review"]))
+                                           for name, side in (("baseline", self.baseline), ("candidate", self.candidate))},
                 "approved_roots": [Path(self.tmp.name)]}
 
     def _registry(self, baseline: dict) -> dict:
@@ -299,6 +302,7 @@ class SyntheticImportedUpdate(unittest.TestCase):
         result = u2.evaluate_imported_update(**self._u2_inputs())
         self.assertEqual("BLOCKED", result["status"])
         self.assertIsNone(result["comparison_delta"])
+        self.assertIn("EVAL_CASE_DEFINITION_MISMATCH", result["reasons"])
 
     def test_integration_blocks_prompt_not_matching_frozen_input(self):
         original = self._evaluation_receipt
@@ -313,16 +317,26 @@ class SyntheticImportedUpdate(unittest.TestCase):
             result = u2.evaluate_imported_update(**self._u2_inputs())
         self.assertEqual("BLOCKED", result["status"])
         self.assertIsNone(result["comparison_delta"])
+        self.assertIn("EVAL_PROMPT_MISMATCH", result["reasons"])
 
     def test_integration_blocks_unpinned_registry_and_review_mutation(self):
         inputs = self._u2_inputs()
         inputs["registry"]["records"][0]["basis_evidence"] = ["synthetic:substituted"]
         result = u2.evaluate_imported_update(**inputs)
         self.assertEqual("BLOCKED", result["status"])
+        self.assertIn("REGISTRY_PIN_MISMATCH", result["reasons"])
         inputs = self._u2_inputs()
         inputs["candidate"]["intake_review"]["reviewer"] = "substituted-reviewer"
         result = u2.evaluate_imported_update(**inputs)
         self.assertEqual("BLOCKED", result["status"])
+        self.assertIn("INTAKE_REVIEW_PIN_MISMATCH", result["reasons"])
+
+    def test_integration_blocks_malformed_nested_source(self):
+        inputs = self._u2_inputs()
+        inputs["candidate"]["source"] = []
+        result = u2.evaluate_imported_update(**inputs)
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertIn("INTAKE_EVIDENCE_INVALID", result["reasons"])
 
     def test_integration_blocks_untracked_component_file(self):
         inputs = self._u2_inputs()
@@ -411,6 +425,7 @@ class SyntheticImportedUpdate(unittest.TestCase):
         record = inputs["candidate"]["intake_receipt"]
         record["security_review"]["status"] = "NOT_RUN"
         inputs["candidate"]["intake_review"]["receipt_sha256"] = intake.receipt_digest(record)
+        inputs["trusted_review_sha256s"]["candidate"] = sha256(intake.canonical_json(inputs["candidate"]["intake_review"]))
         result = u2.evaluate_imported_update(**inputs)
         self.assertEqual("BLOCKED", result["status"])
         self.assertIsNone(result["comparison_delta"])

@@ -54,17 +54,19 @@ this function matched and always reports `NOT_EVALUATED`, `NOT_AUTHORIZED`, no
 report and no delta. Pins do not establish the author or authority of a decision,
 independence of a grader, valid intake, source or artifact lineage, receipt
 schema, actual execution, package identity, or runtime acceptance. Those checks
-are required separately before a real comparison and remain unimplemented here.
+are required separately before a real comparison and are not provided by preflight.
 The plan and grade documents are private preflight inputs, not replacements for
 existing receipts, v1 reports, or release manifests.
 
-`evaluate_imported_update(...)` composes U1 impact, two independently reviewed
-intake receipts, source snapshots, evaluation receipts and v1 reports for one
+`evaluate_imported_update(...)` composes U1 impact, two caller-attested intake
+reviews and receipts, source snapshots, evaluation receipts and v1 reports for one
 `IMPORTED` skill in the `source-offline` channel. The intake manifests it checks
 describe upstream intake, not packaged artifacts. An offline comparison always
 returns `NOT_AUTHORIZED`, runtime and grader independence `UNKNOWN`, and package
 status `BLOCKED`. Callers must authenticate the separately supplied baseline
-decision and evaluation pins; equal hashes do not establish authority. This
+decision, provenance registry, intake review and evaluation pins; equal hashes do
+not establish authority or independence. Only identical full case definitions
+and verbatim prompts matching the pinned case input are compared. This
 bounded mode requires trusted data and coordinator-owned private workspaces with
 no concurrent writes. The host does not enforce that isolation, so no protection
 against a malicious co-tenant or all filesystem races is asserted. Other

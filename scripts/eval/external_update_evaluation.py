@@ -301,10 +301,35 @@ def _source_tree(root: Path, revision: str, prefix: str, files: dict[str, bytes]
     expected = {name: (value, modes.get(name)) for name, value in files.items()}
     if actual != expected:
         raise _Blocked("LOCAL_SOURCE_CONTENT_MISMATCH")
+    # Git's tree excludes untracked/ignored files and records the committed
+    # mode, not the current filesystem mode. Check the actual component too.
+    component = root / prefix
+    expected_dirs = {str(Path(name).parent) for name in actual}
+    expected_dirs |= {str(parent) for name in actual for parent in Path(name).parents}
+    disk_files = set()
+    for directory, dirs, names in os.walk(component, followlinks=False):
+        for dirname in dirs:
+            path = Path(directory) / dirname
+            relative = path.relative_to(component).as_posix()
+            if path.is_symlink() or relative not in expected_dirs:
+                raise _Blocked("LOCAL_SOURCE_CONTENT_MISMATCH")
+        for name in names:
+            path = Path(directory) / name
+            relative = path.relative_to(component).as_posix()
+            info = path.lstat()
+            if relative not in actual or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise _Blocked("LOCAL_SOURCE_CONTENT_MISMATCH")
+            if bool(info.st_mode & 0o111) != bool(actual[relative][1] & 0o111):
+                raise _Blocked("LOCAL_SOURCE_CONTENT_MISMATCH")
+            disk_files.add(relative)
+    if disk_files != set(actual):
+        raise _Blocked("LOCAL_SOURCE_CONTENT_MISMATCH")
 
 
 def _intake_side(side: dict, roots: Any) -> tuple[dict[str, bytes], dict[str, int | None]]:
     source, record, review = side["source"], side["intake_receipt"], side["intake_review"]
+    if not all(isinstance(value, dict) for value in (source, record, review)):
+        raise _Blocked("INTAKE_EVIDENCE_INVALID")
     archive = _read(side.get("archive_path"), roots)
     if _hash(archive) != source.get("source_digest"):
         raise _Blocked("UPSTREAM_ARCHIVE_MISMATCH")
@@ -328,7 +353,7 @@ def _intake_side(side: dict, roots: Any) -> tuple[dict[str, bytes], dict[str, in
     return files, modes
 
 
-def _validated_report(side: dict, plan: dict, plan_sha: str, grade_pins: list[str], roots: Any) -> tuple[dict, dict]:
+def _validated_report(side: dict, plan: dict, plan_sha: str, grade_pins: list[str], roots: Any) -> tuple[dict, dict, dict]:
     root = Path(side["root"])
     record = _json(_read(side["receipt_path"], roots))
     case = record["case"]
@@ -347,6 +372,10 @@ def _validated_report(side: dict, plan: dict, plan_sha: str, grade_pins: list[st
     target, definition = matches[0]
     input_rel, rubric_rel = _relative(definition["input"]), _relative(definition["rubric"])
     input_bytes, rubric_bytes = _read(root / input_rel, roots), _read(root / rubric_rel, roots)
+    # This bounded mode supports only verbatim prompts. A receipt claiming a
+    # different prompt cannot be compared merely because the input file matches.
+    if not isinstance(record.get("execution", {}).get("prompt"), str) or record["execution"]["prompt"].encode("utf-8") != input_bytes:
+        raise _Blocked("EVAL_PROMPT_MISMATCH")
     if _git(root, "show", f"{revision}:{input_rel}") != input_bytes or _git(root, "show", f"{revision}:{rubric_rel}") != rubric_bytes:
         raise _Blocked("EVAL_CASE_SOURCE_MISMATCH")
     if _git(root, "show", f"{revision}:evals/runtime-fixtures.yaml") != registry_bytes:
@@ -410,12 +439,13 @@ def _validated_report(side: dict, plan: dict, plan_sha: str, grade_pins: list[st
     report.update(evaluation_report.calculate_report(report))
     if report["score"]["status"] != "FINAL" or report["decision"]["status"] != "PASS":
         raise _Blocked("EVAL_REPORT_NOT_PASS")
-    return report, identity
+    return report, identity, {"target": target, "definition": definition}
 
 
 def evaluate_imported_update(*, baseline: Any, candidate: Any, registry: Any, accepted_baseline: Any,
                              trusted_plan_sha256: Any, trusted_grade_sha256s: Any,
-                             approved_roots: Any) -> dict:
+                             approved_roots: Any, trusted_registry_sha256: Any = None,
+                             trusted_review_sha256s: Any = None) -> dict:
     """Compare a source-offline imported update using trusted, quiescent local inputs.
 
     This is not a sandbox or a packaged-channel/runtime validation. The caller
@@ -427,6 +457,15 @@ def evaluate_imported_update(*, baseline: Any, candidate: Any, registry: Any, ac
               "runtime_status": "UNKNOWN", "grader_independence": "UNKNOWN", "package_status": "BLOCKED",
               "authority": "CALLER_SUPPLIED_MATCH_ONLY", "reasons": []}
     try:
+        if (not isinstance(trusted_registry_sha256, str) or not _HEX256.fullmatch(trusted_registry_sha256)
+                or _hash(intake.canonical_json(registry)) != trusted_registry_sha256):
+            raise _Blocked("REGISTRY_PIN_MISMATCH")
+        if not isinstance(trusted_review_sha256s, dict):
+            raise _Blocked("INTAKE_REVIEW_PIN_MISSING")
+        for name, side in (("baseline", baseline), ("candidate", candidate)):
+            pin = trusted_review_sha256s.get(name)
+            if not isinstance(pin, str) or not _HEX256.fullmatch(pin) or _hash(intake.canonical_json(side["intake_review"])) != pin:
+                raise _Blocked("INTAKE_REVIEW_PIN_MISMATCH")
         preliminary = preflight_imported_update(baseline=baseline, candidate=candidate,
             accepted_baseline=accepted_baseline, trusted_plan_sha256=trusted_plan_sha256,
             trusted_grade_sha256s=trusted_grade_sha256s, approved_roots=approved_roots)
@@ -457,18 +496,22 @@ def evaluate_imported_update(*, baseline: Any, candidate: Any, registry: Any, ac
         plan = _json(_read(baseline["plan_path"], approved_roots))
         reports = []
         identities = []
+        case_definitions = []
         for name, side, files, modes in (("baseline", baseline, base_files, base_modes),
                                          ("candidate", candidate, candidate_files, candidate_modes)):
             root = _approved_root(side["root"], approved_roots)
             record = _json(_read(side["receipt_path"], approved_roots))
             revision = record["source_revision"]
             _source_tree(root, revision, prefix, files, modes, approved_roots)
-            current, identity = _validated_report(side, plan, trusted_plan_sha256,
+            current, identity, case_definition = _validated_report(side, plan, trusted_plan_sha256,
                                                    trusted_grade_sha256s[name], approved_roots)
             if identity["name"] != anchor["name"]:
                 raise _Blocked("PROVENANCE_SOURCE_MISMATCH")
             reports.append(current)
             identities.append(identity)
+            case_definitions.append(case_definition)
+        if case_definitions[0] != case_definitions[1]:
+            raise _Blocked("EVAL_CASE_DEFINITION_MISMATCH")
         base_report, candidate_report = reports
         base_identity = identities[0]
         expected = {"skill_id": base_identity["name"], "local_source_sha": base_identity["source_revision"],
@@ -495,7 +538,7 @@ def evaluate_imported_update(*, baseline: Any, candidate: Any, registry: Any, ac
             raise _Blocked("EVAL_COMPARISON_BLOCKED")
         result.update(status="COMPARED_OFFLINE", comparison_delta=delta,
                       baseline_report=base_report, candidate_report=candidate_report)
-    except (_Blocked, intake.IntakeError, update.UpdateError, KeyError, TypeError, ValueError,
+    except (_Blocked, intake.IntakeError, update.UpdateError, KeyError, TypeError, ValueError, AttributeError,
             UnicodeDecodeError, OSError, yaml.YAMLError, ArithmeticError, RecursionError) as exc:
         result["reasons"].append(exc.reason if isinstance(exc, _Blocked) else "EVIDENCE_INVALID")
     return result
