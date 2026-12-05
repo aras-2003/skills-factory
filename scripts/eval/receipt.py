@@ -5,6 +5,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -351,7 +352,7 @@ def create_receipt(args: argparse.Namespace) -> dict[str, Any]:
     return record
 
 
-def validate_resolved_case(case: dict[str, Any], resolved: dict[str, Any]) -> list[str]:
+def _compare_resolved_case(case: dict[str, Any], resolved: dict[str, Any]) -> list[str]:
     """Compare a receipt case with an independently resolved case; performs no I/O.
 
     The caller is responsible for authenticating the resolved definitions and
@@ -370,7 +371,7 @@ def validate_resolved_case(case: dict[str, Any], resolved: dict[str, Any]) -> li
     return errors
 
 
-def validate_resolved_runtime_files(status: str, execution: dict[str, Any],
+def _compare_resolved_runtime_files(status: str, execution: dict[str, Any],
                                     output: dict[str, Any], trace: dict[str, Any]) -> list[str]:
     """Compare file states and digests supplied by a caller; performs no I/O.
 
@@ -391,13 +392,79 @@ def validate_resolved_runtime_files(status: str, execution: dict[str, Any],
     return errors
 
 
-def validate_resolved_component(component: dict[str, Any], identity: dict[str, Any]) -> list[str]:
+def _compare_resolved_component(component: dict[str, Any], identity: dict[str, Any]) -> list[str]:
     """Compare against caller-verified component identity; performs no I/O."""
     errors = []
     if identity.get("version") is None or component.get("version") != identity.get("version"):
         errors.append("stale evidence: component version mismatch")
     if identity.get("content_sha256") is None or component.get("content_sha256") != identity.get("content_sha256"):
         errors.append("stale evidence: component content digest mismatch")
+    return errors
+
+
+def validate_u2_resolved_receipt(data: dict[str, Any], *, schema: dict[str, Any],
+                                 resolved_case: dict[str, Any], output: dict[str, Any],
+                                 trace: dict[str, Any], identity: dict[str, Any]) -> list[str]:
+    """Validate one U2 receipt against externally verified, resolved facts without I/O.
+
+    The caller must supply the trusted canonical receipt schema and resolve and
+    authenticate every fact against the intended immutable source and evidence
+    bytes. This does not itself prove provenance, runtime execution, independent
+    grading, U1 intake, baseline approval, or release authorization.
+    """
+    if not all(isinstance(item, dict) for item in (data, schema, resolved_case, output, trace, identity)):
+        return ["U2 resolved receipt input invalid"]
+    errors = [f"schema: {error.message}" for error in Draft202012Validator(schema).iter_errors(data)]
+    if errors:
+        return sorted(errors)
+    # Schema errors normally catch these shapes. Fail closed even if a caller
+    # accidentally provides an incomplete schema rather than the canonical one.
+    if any(not isinstance(data.get(field), dict) for field in ("case", "component", "execution", "evaluation", "runtime")):
+        return ["U2 receipt structure invalid"]
+    _validate_status_contract(data, errors)
+    case = data["case"]
+    component = data["component"]
+    execution = data["execution"]
+    status = data["evaluation"].get("status")
+    if status != "PASS":
+        errors.append("U2 requires a PASS receipt")
+    if data.get("evidence_scope") != "current-version":
+        errors.append("U2 requires current-version evidence")
+
+    def known(value: Any) -> bool:
+        return isinstance(value, str) and bool(value.strip()) and value.strip().upper() not in {"UNKNOWN", "NOT_RUN", "N/A"}
+
+    if not known(resolved_case.get("id")) or case.get("id") != resolved_case.get("id"):
+        errors.append("U2 case ID mismatch")
+    if resolved_case.get("mode") not in {"explicit", "natural-routing"} or case.get("mode") != resolved_case.get("mode"):
+        errors.append("U2 case mode mismatch")
+    for field in ("target", "input_path", "rubric_path"):
+        if not known(resolved_case.get(field)):
+            errors.append(f"U2 resolved case {field} missing")
+    for field in ("input_sha256", "rubric_sha256"):
+        if not isinstance(resolved_case.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", resolved_case[field]):
+            errors.append(f"U2 resolved case {field} invalid")
+    errors.extend(_compare_resolved_case(case, resolved_case))
+    errors.extend(_compare_resolved_runtime_files(status, execution, output, trace))
+
+    if not known(identity.get("name")) or component.get("name") != identity.get("name"):
+        errors.append("U2 component name mismatch")
+    if not known(identity.get("version")):
+        errors.append("U2 component version missing")
+    if not isinstance(identity.get("content_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", identity["content_sha256"]):
+        errors.append("U2 component digest invalid")
+    revision = identity.get("source_revision")
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision) or data.get("source_revision") != revision:
+        errors.append("U2 source revision mismatch")
+    artifact = data.get("runtime_artifact") or {}
+    if not isinstance(artifact, dict):
+        errors.append("U2 runtime artifact invalid")
+    elif artifact.get("source_revision") and artifact["source_revision"] != revision:
+        errors.append("runtime artifact/source evidence revision mismatch")
+    for field in ("provider", "model_id", "reasoning"):
+        if not known(data["runtime"].get(field)):
+            errors.append(f"U2 runtime {field} unknown")
+    errors.extend(_compare_resolved_component(component, identity))
     return errors
 
 
@@ -419,7 +486,7 @@ def validate_receipt_data(
         return errors + [str(exc)]
     input_path = root / current["input"]
     rubric_path = root / current["rubric"]
-    errors.extend(validate_resolved_case(case, {
+    errors.extend(_compare_resolved_case(case, {
         "target": target, "input_path": current["input"], "rubric_path": current["rubric"],
         "input_sha256": sha256_file(input_path), "rubric_sha256": sha256_file(rubric_path),
     }))
@@ -435,7 +502,7 @@ def validate_receipt_data(
                 return {"state": "MISSING", "sha256": None}
             return {"state": "VERIFIED", "sha256": sha256_file(path)}
 
-        errors.extend(validate_resolved_runtime_files(
+        errors.extend(_compare_resolved_runtime_files(
             status, execution, resolve_file(execution.get("actual_output_path")),
             resolve_file(execution.get("tool_trace_path")),
         ))
@@ -454,13 +521,13 @@ def validate_receipt_data(
                 errors.append(str(exc))
                 errors.append(str(current_exc))
             else:
-                identity_errors = validate_resolved_component(component, {"version": version, "content_sha256": digest})
+                identity_errors = _compare_resolved_component(component, {"version": version, "content_sha256": digest})
                 revision_matches = current_revision == identity_revision if current_revision is not None else False
                 if identity_errors or not revision_matches:
                     errors.append(str(exc))
                 errors.extend(identity_errors)
         else:
-            errors.extend(validate_resolved_component(component, {"version": version, "content_sha256": digest}))
+            errors.extend(_compare_resolved_component(component, {"version": version, "content_sha256": digest}))
         runtime_artifact = data.get("runtime_artifact") or {}
         artifact_revision = runtime_artifact.get("source_revision")
         if artifact_revision and artifact_revision != identity_revision:

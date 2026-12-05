@@ -58,6 +58,14 @@ are required separately before a real comparison and remain unimplemented here.
 The plan and grade documents are private preflight inputs, not replacements for
 existing receipts, v1 reports, or release manifests.
 
+`receipt.validate_u2_resolved_receipt(...)` performs a narrower pure comparison
+of one receipt against previously resolved facts. The caller must independently
+supply the trusted canonical receipt schema and authenticate each supplied case,
+source, component and file digest. The function performs no file access and
+does not validate U1 intake, baseline approval, provenance, independent grading,
+packaged artifact use or runtime execution; matching facts alone do not accept
+the U2 package or authorize any release.
+
 ## Evaluation Report v1 weakness gates
 
 A `weakness:N` gate identifies the Nth high or critical weakness, counted after

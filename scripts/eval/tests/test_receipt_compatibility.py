@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -103,9 +104,9 @@ class ReceiptWrapperCompatibilityTests(unittest.TestCase):
         trace = {"state": "VERIFIED", "sha256": record["execution"]["tool_trace_sha256"]}
         identity = {"version": record["component"]["version"], "content_sha256": record["component"]["content_sha256"]}
         with mock.patch.object(Path, "open", side_effect=AssertionError("unexpected file access")):
-            self.assertEqual([], receipt.validate_resolved_case(record["case"], resolved_case))
-            self.assertEqual([], receipt.validate_resolved_runtime_files("PASS", record["execution"], output, trace))
-            self.assertEqual([], receipt.validate_resolved_component(record["component"], identity))
+            self.assertEqual([], receipt._compare_resolved_case(record["case"], resolved_case))
+            self.assertEqual([], receipt._compare_resolved_runtime_files("PASS", record["execution"], output, trace))
+            self.assertEqual([], receipt._compare_resolved_component(record["component"], identity))
 
     def test_resolved_file_states_are_distinct_and_fail_closed(self):
         record = self._record()
@@ -114,13 +115,13 @@ class ReceiptWrapperCompatibilityTests(unittest.TestCase):
         missing = {"state": "MISSING", "sha256": None}
         wrong = {"state": "VERIFIED", "sha256": "0" * 64}
         self.assertEqual(["runtime evidence output is missing", "runtime evidence tool trace digest mismatch"],
-                         receipt.validate_resolved_runtime_files("PASS", execution, missing, wrong))
+                         receipt._compare_resolved_runtime_files("PASS", execution, missing, wrong))
         self.assertEqual(["runtime evidence output is missing", "runtime evidence tool trace is missing"],
-                         receipt.validate_resolved_runtime_files("PASS", execution, absent, absent))
+                         receipt._compare_resolved_runtime_files("PASS", execution, absent, absent))
         no_files = dict(execution, actual_output_path=None, tool_trace_path=None)
-        self.assertEqual([], receipt.validate_resolved_runtime_files("NOT_RUN", no_files, absent, absent))
+        self.assertEqual([], receipt._compare_resolved_runtime_files("NOT_RUN", no_files, absent, absent))
         self.assertEqual(["runtime evidence output is missing", "runtime evidence tool trace is missing"],
-                         receipt.validate_resolved_runtime_files("PASS", execution, {"state": "UNKNOWN"},
+                         receipt._compare_resolved_runtime_files("PASS", execution, {"state": "UNKNOWN"},
                                                                  {"state": "UNKNOWN"}))
 
     def test_missing_resolved_case_and_component_identity_never_match(self):
@@ -129,10 +130,59 @@ class ReceiptWrapperCompatibilityTests(unittest.TestCase):
             "stale evidence: case target mismatch", "stale evidence: input path mismatch",
             "stale evidence: rubric path mismatch", "stale evidence: input digest mismatch",
             "stale evidence: rubric digest mismatch",
-        ], receipt.validate_resolved_case(record["case"], {}))
+        ], receipt._compare_resolved_case(record["case"], {}))
         self.assertEqual(["stale evidence: component version mismatch",
                           "stale evidence: component content digest mismatch"],
-                         receipt.validate_resolved_component(record["component"], {}))
+                         receipt._compare_resolved_component(record["component"], {}))
+
+    def _u2_inputs(self, record):
+        _, definition = receipt.find_case(ROOT, record["case"]["id"])
+        return {
+            "schema": json.loads((ROOT / "scripts/eval/schemas/evidence-record.schema.json").read_text()),
+            "resolved_case": {"id": record["case"]["id"], "target": record["case"]["target"], "mode": definition["mode"],
+                "input_path": definition["input"], "rubric_path": definition["rubric"],
+                "input_sha256": receipt.sha256_file(ROOT / definition["input"]),
+                "rubric_sha256": receipt.sha256_file(ROOT / definition["rubric"])},
+            "output": {"state": "VERIFIED", "sha256": record["execution"]["actual_output_sha256"]},
+            "trace": {"state": "VERIFIED", "sha256": record["execution"]["tool_trace_sha256"]},
+            "identity": {**record["component"], "source_revision": record["source_revision"]},
+        }
+
+    def test_u2_validates_entire_receipt_without_file_access(self):
+        record = self._record()
+        inputs = self._u2_inputs(record)
+        with mock.patch.object(Path, "open", side_effect=AssertionError("unexpected file access")):
+            self.assertEqual([], receipt.validate_u2_resolved_receipt(record, **inputs))
+
+    def test_u2_rejects_foreign_case_even_with_same_inputs_and_target(self):
+        record = self._record()
+        inputs = self._u2_inputs(record)
+        inputs["resolved_case"]["id"] = "foreign-case"
+        self.assertIn("U2 case ID mismatch", receipt.validate_u2_resolved_receipt(record, **inputs))
+
+    def test_u2_rejects_mismatched_execution_mode(self):
+        record = self._record()
+        inputs = self._u2_inputs(record)
+        inputs["resolved_case"]["mode"] = "natural-routing" if record["case"]["mode"] == "explicit" else "explicit"
+        self.assertIn("U2 case mode mismatch", receipt.validate_u2_resolved_receipt(record, **inputs))
+
+    def test_u2_rejects_unknown_status_missing_output_and_empty_identity(self):
+        record = self._record()
+        inputs = self._u2_inputs(record)
+        for mutation in ("invalid_status", "missing_output", "empty_identity"):
+            with self.subTest(mutation=mutation):
+                candidate = copy.deepcopy(record)
+                args = copy.deepcopy(inputs)
+                if mutation == "invalid_status":
+                    candidate["evaluation"]["status"] = "BROKEN"
+                elif mutation == "missing_output":
+                    candidate["execution"]["actual_output_path"] = None
+                    candidate["execution"]["actual_output_sha256"] = None
+                    args["output"] = {"state": "ABSENT", "sha256": None}
+                else:
+                    candidate["component"]["version"] = ""
+                    args["identity"]["version"] = ""
+                self.assertTrue(receipt.validate_u2_resolved_receipt(candidate, **args))
 
 
 if __name__ == "__main__":
