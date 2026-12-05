@@ -39,6 +39,49 @@ For example, record infrastructure deferrals with `--status NOT_RUN --execution-
 
 An assisted run cannot be recorded as PASS.
 
+## Imported update consistency preflight
+
+`scripts/eval/external_update_evaluation.py` provides an offline, one-case
+`preflight_imported_update(...)` for preliminary byte and binding checks. It is
+not a U2 evaluator. The caller supplies approved local roots and separate trusted
+pins for the plan, grades, and a baseline decision document. The document must
+match the caller's exact supplied baseline tuple. File paths are read under these
+roots using descriptor-relative, no-follow opens and rejects files with multiple
+hardlinks; the caller must control the roots and trust inputs. Concurrent changes
+to regular files or their link counts cannot be completely excluded; use a trusted,
+quiescent evidence directory and treat hashes as the bytes actually read. A `PREFLIGHT_PASSED` result only means the checks in
+this function matched and always reports `NOT_EVALUATED`, `NOT_AUTHORIZED`, no
+report and no delta. Pins do not establish the author or authority of a decision,
+independence of a grader, valid intake, source or artifact lineage, receipt
+schema, actual execution, package identity, or runtime acceptance. Those checks
+are required separately before a real comparison and are not provided by preflight.
+The plan and grade documents are private preflight inputs, not replacements for
+existing receipts, v1 reports, or release manifests.
+
+`evaluate_imported_update(...)` composes U1 impact, two caller-attested intake
+reviews and receipts, source snapshots, evaluation receipts and v1 reports for one
+`IMPORTED` skill in the `source-offline` channel. The intake manifests it checks
+describe upstream intake, not packaged artifacts. An offline comparison always
+returns `NOT_AUTHORIZED`, runtime and grader independence `UNKNOWN`, and package
+status `BLOCKED`. Callers must authenticate the separately supplied baseline
+decision, provenance registry, intake review and evaluation pins; equal hashes do
+not establish authority or independence. Only identical full case definitions
+and verbatim prompts matching the pinned case input are compared. This
+bounded mode requires trusted data and coordinator-owned private workspaces with
+no concurrent writes. The host does not enforce that isolation, so no protection
+against a malicious co-tenant or all filesystem races is asserted. Other
+channels remain blocked pending their own artifact and runtime validation.
+
+`receipt.validate_u2_resolved_receipt(...)` performs a narrower pure comparison
+of one receipt against previously resolved facts. The caller must independently
+supply the trusted canonical receipt schema and authenticate each supplied case,
+source, component and file digest. The function performs no file access and
+does not validate U1 intake, baseline approval, provenance, independent grading,
+packaged artifact use or runtime execution; matching facts alone do not accept
+the U2 package or authorize any release.
+It checks the supplied schema against a pinned canonical v1 digest; intentional
+schema changes require a corresponding pin update and compatibility review.
+
 ## Evaluation Report v1 weakness gates
 
 A `weakness:N` gate identifies the Nth high or critical weakness, counted after
