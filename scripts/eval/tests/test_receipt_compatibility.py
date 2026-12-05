@@ -1,0 +1,95 @@
+"""Characterize the existing receipt wrapper before any pure-validator extraction."""
+from __future__ import annotations
+
+import argparse
+import copy
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts/eval"))
+import receipt
+
+
+class ReceiptWrapperCompatibilityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.output = Path(self.tmp.name) / "output.txt"
+        self.output.write_text("synthetic output\n", encoding="utf-8")
+        self.trace = Path(self.tmp.name) / "trace.txt"
+        self.trace.write_text("synthetic trace\n", encoding="utf-8")
+        self.revision = receipt.current_source_revision(ROOT)
+        version, digest = receipt.current_component_identity(ROOT, "commerce-product-deep-dive")
+        self.args = argparse.Namespace(
+            case_id="case-001-premium-vs-generic", status="PASS", evidence_scope="current-version",
+            source_revision=self.revision, component="commerce-product-deep-dive",
+            component_version=version, component_digest=digest, provider="fixture", model_id="fixture",
+            reasoning="none", catalog=["commerce-product-deep-dive"], prompt="fixture",
+            output=str(self.output), tool_trace=str(self.trace), reviewer="fixture", assisted=False, note=None,
+        )
+
+    def _record(self, status="PASS", scope="current-version"):
+        args = copy.deepcopy(self.args)
+        args.status, args.evidence_scope = status, scope
+        if status == "NOT_RUN":
+            args.output = args.tool_trace = None
+            args.note = "synthetic not run"
+        if scope == "historical":
+            args.source_revision = "a" * 40
+        return receipt.create_receipt(args)
+
+    def _validate(self, record, revision=None):
+        return receipt.validate_receipt_data(record, root=ROOT, current_revision=revision or self.revision)
+
+    def test_pass_fail_not_run_historical_and_external_paths(self):
+        # These output and trace paths are deliberately outside the source root.
+        for status in ("PASS", "FAIL", "NOT_RUN"):
+            with self.subTest(status=status):
+                record = self._record(status)
+                self.assertEqual([], self._validate(record))
+                if status != "NOT_RUN":
+                    self.assertTrue(Path(record["execution"]["actual_output_path"]).is_absolute())
+                    self.assertTrue(Path(record["execution"]["tool_trace_path"]).is_absolute())
+        self.assertEqual([], self._validate(self._record(scope="historical")))
+
+    def test_case_identity_and_input_hash_errors_keep_order(self):
+        record = self._record()
+        record["case"].update(target="foreign", input_path="foreign/input", rubric_path="foreign/rubric",
+                              input_sha256="0" * 64, rubric_sha256="1" * 64)
+        self.assertEqual([
+            "stale evidence: case target mismatch", "stale evidence: input path mismatch",
+            "stale evidence: rubric path mismatch", "stale evidence: input digest mismatch",
+            "stale evidence: rubric digest mismatch",
+        ], self._validate(record))
+
+    def test_output_trace_missing_or_changed_and_order(self):
+        record = self._record()
+        self.output.write_text("changed", encoding="utf-8")
+        self.trace.write_text("changed", encoding="utf-8")
+        self.assertEqual(["runtime evidence output digest mismatch", "runtime evidence tool trace digest mismatch"],
+                         self._validate(record))
+        self.output.unlink()
+        self.trace.unlink()
+        self.assertEqual(["runtime evidence output is missing", "runtime evidence tool trace is missing"],
+                         self._validate(record))
+
+    def test_fallback_errors_are_not_lost(self):
+        record = self._record()
+        with mock.patch.object(receipt, "component_identity_at_revision", side_effect=ValueError("snapshot unavailable")):
+            self.assertEqual([], self._validate(record))
+            self.assertEqual(["snapshot unavailable", "stale evidence: source revision mismatch"],
+                             self._validate(record, revision="b" * 40))
+
+    def test_unknown_case_stops_after_case_lookup(self):
+        record = self._record()
+        record["case"]["id"] = "unknown-synthetic-case"
+        errors = self._validate(record)
+        self.assertEqual(["'unknown case id: unknown-synthetic-case'"], errors)
+
+
+if __name__ == "__main__":
+    unittest.main()
