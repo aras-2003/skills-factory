@@ -290,6 +290,30 @@ class SyntheticImportedUpdate(unittest.TestCase):
         self.assertIsNone(result["comparison_delta"])
         self.assertEqual("NOT_AUTHORIZED", result["authorization_state"])
 
+    def test_integration_blocks_changed_case_mode_at_distinct_commit(self):
+        registry_path = self.repo / "evals/runtime-fixtures.yaml"
+        registry_path.write_text(registry_path.read_text().replace("mode: explicit", "mode: natural-routing"),
+                                 encoding="utf-8")
+        self.candidate = self._snapshot(self.repo / "skills/demo", "candidate")
+        self.candidate["checkout"] = self._checkout(self.candidate["commit"], "candidate-routing-checkout")
+        result = u2.evaluate_imported_update(**self._u2_inputs())
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertIsNone(result["comparison_delta"])
+
+    def test_integration_blocks_untracked_component_file(self):
+        inputs = self._u2_inputs()
+        (inputs["candidate"]["root"] / "skills/demo/extra.py").write_text("synthetic extra\n", encoding="utf-8")
+        result = u2.evaluate_imported_update(**inputs)
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertIsNone(result["comparison_delta"])
+
+    def test_integration_blocks_component_executable_bit_drift(self):
+        inputs = self._u2_inputs()
+        (inputs["candidate"]["root"] / "skills/demo/SKILL.md").chmod(0o755)
+        result = u2.evaluate_imported_update(**inputs)
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertIsNone(result["comparison_delta"])
+
     def test_integration_blocks_tampered_source_and_denied_candidate_review(self):
         inputs = self._u2_inputs()
         inputs["candidate"]["archive_path"].write_bytes(b"not the pinned archive")
