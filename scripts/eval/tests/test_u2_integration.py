@@ -6,6 +6,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -32,6 +33,11 @@ class SyntheticImportedUpdate(unittest.TestCase):
     """Two real local Git commits/archives with entirely synthetic source metadata."""
 
     def setUp(self):
+        # The synthetic checkout must use its own Git revision, not the outer
+        # CI job's SOURCE_REVISION override for the repository under test.
+        environment = mock.patch.dict(os.environ, {"SOURCE_REVISION": ""})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name) / "upstream"
