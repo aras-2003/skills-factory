@@ -65,6 +65,8 @@ source, component and file digest. The function performs no file access and
 does not validate U1 intake, baseline approval, provenance, independent grading,
 packaged artifact use or runtime execution; matching facts alone do not accept
 the U2 package or authorize any release.
+It checks the supplied schema against a pinned canonical v1 digest; intentional
+schema changes require a corresponding pin update and compatibility review.
 
 ## Evaluation Report v1 weakness gates
 

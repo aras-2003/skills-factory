@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -154,6 +155,12 @@ class ReceiptWrapperCompatibilityTests(unittest.TestCase):
         with mock.patch.object(Path, "open", side_effect=AssertionError("unexpected file access")):
             self.assertEqual([], receipt.validate_u2_resolved_receipt(record, **inputs))
 
+    def test_u2_schema_pin_matches_repository_canonical_schema(self):
+        schema = self._u2_inputs(self._record())["schema"]
+        encoded = json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                             allow_nan=False).encode("utf-8")
+        self.assertEqual(receipt.U2_RECEIPT_SCHEMA_CANONICAL_SHA256, hashlib.sha256(encoded).hexdigest())
+
     def test_u2_rejects_foreign_case_even_with_same_inputs_and_target(self):
         record = self._record()
         inputs = self._u2_inputs(record)
@@ -165,6 +172,33 @@ class ReceiptWrapperCompatibilityTests(unittest.TestCase):
         inputs = self._u2_inputs(record)
         inputs["resolved_case"]["mode"] = "natural-routing" if record["case"]["mode"] == "explicit" else "explicit"
         self.assertIn("U2 case mode mismatch", receipt.validate_u2_resolved_receipt(record, **inputs))
+
+    def test_u2_rejects_incomplete_schema_even_when_digests_match(self):
+        record = self._record()
+        inputs = self._u2_inputs(record)
+        inputs["schema"] = {}
+        record["execution"]["actual_output_sha256"] = "x"
+        inputs["output"]["sha256"] = "x"
+        self.assertTrue(receipt.validate_u2_resolved_receipt(record, **inputs))
+
+    def test_u2_incomplete_schema_and_malformed_artifact_return_error(self):
+        record = self._record()
+        inputs = self._u2_inputs(record)
+        inputs["schema"] = {}
+        record["runtime_artifact"] = ["bad"]
+        self.assertTrue(receipt.validate_u2_resolved_receipt(record, **inputs))
+
+    def test_u2_rejects_modified_schema_and_malformed_canonical_inputs(self):
+        record = self._record()
+        inputs = self._u2_inputs(record)
+        inputs["schema"]["required"] = []
+        self.assertTrue(receipt.validate_u2_resolved_receipt(record, **inputs))
+        for field, malformed in (("runtime_artifact", ["bad"]), ("case", []),
+                                 ("runtime", None), ("execution", "invalid")):
+            with self.subTest(field=field):
+                candidate = copy.deepcopy(record)
+                candidate[field] = malformed
+                self.assertTrue(receipt.validate_u2_resolved_receipt(candidate, **self._u2_inputs(record)))
 
     def test_u2_rejects_unknown_status_missing_output_and_empty_identity(self):
         record = self._record()

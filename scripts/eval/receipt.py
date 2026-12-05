@@ -21,6 +21,10 @@ VALID_EVIDENCE_SCOPES = {"current-version", "historical"}
 RUNTIME_STATUSES = {"REVIEW_REQUIRED", "PASS", "FAIL"}
 VALID_EXECUTION_STATES = {"executed", "blocked", "awaiting_runner", "no_steps", "not_executed"}
 STATUS_TO_OUTCOME = {"PASS": "passed", "FAIL": "failed"}
+# SHA-256 of canonical JSON for the frozen evidence-record v1 schema. This
+# deliberately binds the U2 no-I/O entry point to the existing complete schema.
+# An intentional schema change requires an explicit pin update and regression test.
+U2_RECEIPT_SCHEMA_CANONICAL_SHA256 = "f9d3e690b86cbdce363d96178afbd42a07e0cb837231966187280b45e0c21103"
 
 
 def find_case(root: Path, case_id: str) -> tuple[str, dict[str, Any]]:
@@ -402,9 +406,9 @@ def _compare_resolved_component(component: dict[str, Any], identity: dict[str, A
     return errors
 
 
-def validate_u2_resolved_receipt(data: dict[str, Any], *, schema: dict[str, Any],
-                                 resolved_case: dict[str, Any], output: dict[str, Any],
-                                 trace: dict[str, Any], identity: dict[str, Any]) -> list[str]:
+def _validate_u2_resolved_receipt(data: dict[str, Any], *, schema: dict[str, Any],
+                                  resolved_case: dict[str, Any], output: dict[str, Any],
+                                  trace: dict[str, Any], identity: dict[str, Any]) -> list[str]:
     """Validate one U2 receipt against externally verified, resolved facts without I/O.
 
     The caller must supply the trusted canonical receipt schema and resolve and
@@ -414,6 +418,10 @@ def validate_u2_resolved_receipt(data: dict[str, Any], *, schema: dict[str, Any]
     """
     if not all(isinstance(item, dict) for item in (data, schema, resolved_case, output, trace, identity)):
         return ["U2 resolved receipt input invalid"]
+    schema_bytes = json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                              allow_nan=False).encode("utf-8")
+    if hashlib.sha256(schema_bytes).hexdigest() != U2_RECEIPT_SCHEMA_CANONICAL_SHA256:
+        return ["U2 receipt schema does not match canonical v1"]
     errors = [f"schema: {error.message}" for error in Draft202012Validator(schema).iter_errors(data)]
     if errors:
         return sorted(errors)
@@ -466,6 +474,17 @@ def validate_u2_resolved_receipt(data: dict[str, Any], *, schema: dict[str, Any]
             errors.append(f"U2 runtime {field} unknown")
     errors.extend(_compare_resolved_component(component, identity))
     return errors
+
+
+def validate_u2_resolved_receipt(data: dict[str, Any], *, schema: dict[str, Any],
+                                 resolved_case: dict[str, Any], output: dict[str, Any],
+                                 trace: dict[str, Any], identity: dict[str, Any]) -> list[str]:
+    """Fail closed for malformed U2 input; no I/O or authorization is performed."""
+    try:
+        return _validate_u2_resolved_receipt(data, schema=schema, resolved_case=resolved_case,
+                                             output=output, trace=trace, identity=identity)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        return ["U2 resolved receipt input invalid"]
 
 
 def validate_receipt_data(
