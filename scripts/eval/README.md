@@ -58,6 +58,18 @@ are required separately before a real comparison and remain unimplemented here.
 The plan and grade documents are private preflight inputs, not replacements for
 existing receipts, v1 reports, or release manifests.
 
+`evaluate_imported_update(...)` composes U1 impact, two independently reviewed
+intake receipts, source snapshots, evaluation receipts and v1 reports for one
+`IMPORTED` skill in the `source-offline` channel. The intake manifests it checks
+describe upstream intake, not packaged artifacts. An offline comparison always
+returns `NOT_AUTHORIZED`, runtime and grader independence `UNKNOWN`, and package
+status `BLOCKED`. Callers must authenticate the separately supplied baseline
+decision and evaluation pins; equal hashes do not establish authority. This
+bounded mode requires trusted data and coordinator-owned private workspaces with
+no concurrent writes. The host does not enforce that isolation, so no protection
+against a malicious co-tenant or all filesystem races is asserted. Other
+channels remain blocked pending their own artifact and runtime validation.
+
 `receipt.validate_u2_resolved_receipt(...)` performs a narrower pure comparison
 of one receipt against previously resolved facts. The caller must independently
 supply the trusted canonical receipt schema and authenticate each supplied case,
