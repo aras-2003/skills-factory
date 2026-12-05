@@ -5,6 +5,8 @@ import copy
 import hashlib
 import importlib
 import json
+import os
+from unittest import mock
 from pathlib import Path
 import sys
 import tempfile
@@ -54,14 +56,15 @@ class ImportedUpdatePreflightTests(unittest.TestCase):
             "receipt_sha256": digest(self.receipt.read_bytes()),
             "output_sha256": digest(self.output.read_bytes()),
         }))
-        self.owner_decision = self._write("baseline-owner-decision.json", b"synthetic owner decision\n")
         self.accepted_baseline = {
             "skill_id": "synthetic-skill", "local_source_sha": "a" * 40,
             "component_version": "1.0.0", "component_sha256": "b" * 64,
             "manifest_sha256": "c" * 64, "intake_receipt_sha256": "d" * 64,
-            "owner_decision_path": self.owner_decision,
-            "owner_decision_sha256": digest(self.owner_decision.read_bytes()),
+            "channel": "synthetic", "decision_reference": "synthetic-decision",
         }
+        self.owner_decision = self._write("baseline-owner-decision.json", encoded(self.accepted_baseline))
+        self.accepted_baseline["owner_decision_path"] = self.owner_decision
+        self.accepted_baseline["owner_decision_sha256"] = digest(self.owner_decision.read_bytes())
         self.side = {
             "plan_path": self.plan, "input_path": self.input, "rubric_path": self.rubric,
             "grader_path": self.grader, "receipt_path": self.receipt,
@@ -94,6 +97,79 @@ class ImportedUpdatePreflightTests(unittest.TestCase):
         self.assertEqual("NOT_EVALUATED", result["evaluation_status"])
         self.assertIsNone(result.get("comparison_delta"))
         self.assertIn(reason, result["reasons"])
+
+    def test_matched_synthetic_input_is_only_preflight_not_acceptance(self):
+        result = self._run()
+        self.assertEqual("PREFLIGHT_PASSED", result["status"])
+        self.assertEqual("NOT_EVALUATED", result["evaluation_status"])
+        self.assertEqual("NOT_AUTHORIZED", result["authorization_state"])
+        self.assertEqual("UNKNOWN", result["independence"])
+        self.assertIsNone(result["comparison_delta"])
+        self.assertIsNone(result["candidate_report"])
+
+    def test_symlink_does_not_read_external_inode(self):
+        outside = self.root / "external.txt"
+        outside.write_bytes(b"outside")
+        link = self.approved / "external-link"
+        link.symlink_to(outside)
+        self.kwargs["candidate"]["output_path"] = link
+        external_stat = outside.stat()
+        real_read = os.read
+        def tracked_read(fd, size):
+            info = os.fstat(fd)
+            self.assertNotEqual((external_stat.st_dev, external_stat.st_ino), (info.st_dev, info.st_ino))
+            return real_read(fd, size)
+        with mock.patch("os.read", side_effect=tracked_read):
+            self.assert_blocked(self._run(), "EVIDENCE_PATH_OUTSIDE_ROOT")
+
+    def test_unknown_runtime_or_mismatch_fails_closed(self):
+        self.kwargs["candidate"]["runtime"]["model_id"] = "UNKNOWN"
+        self.assert_blocked(self._run(), "RUNTIME_IDENTITY_UNKNOWN")
+        self.kwargs["candidate"]["runtime"]["model_id"] = "different"
+        self.assert_blocked(self._run(), "RUNTIME_IDENTITY_MISMATCH")
+
+    def test_baseline_decision_must_match_exact_trusted_tuple(self):
+        self.kwargs["accepted_baseline"]["component_sha256"] = "e" * 64
+        self.assert_blocked(self._run(), "BASELINE_DECISION_IDENTITY_MISMATCH")
+
+    def test_invalid_grade_or_plan_pin_fails_closed(self):
+        self.kwargs["trusted_plan_sha256"] = "0" * 64
+        self.assert_blocked(self._run(), "PLAN_DIGEST_MISMATCH")
+        self.kwargs["trusted_plan_sha256"] = digest(self.plan.read_bytes())
+        self.kwargs["trusted_grade_sha256s"]["candidate"] = ["0" * 64]
+        self.assert_blocked(self._run(), "GRADE_DIGEST_MISMATCH")
+
+    def test_pinned_grade_is_bound_to_exact_receipt_and_output(self):
+        grade = json.loads(self.grade.read_text())
+        grade["receipt_sha256"] = "0" * 64
+        self.grade.write_bytes(encoded(grade))
+        pin = digest(self.grade.read_bytes())
+        self.kwargs["trusted_grade_sha256s"] = {"baseline": [pin], "candidate": [pin]}
+        self.assert_blocked(self._run(), "GRADE_BINDING_INVALID")
+
+    def test_dot_dot_and_intermediate_symlink_are_rejected(self):
+        self.kwargs["candidate"]["output_path"] = self.approved / ".." / "outside"
+        self.assert_blocked(self._run(), "EVIDENCE_PATH_OUTSIDE_ROOT")
+        outside = self.root / "external-dir"
+        outside.mkdir()
+        (outside / "data").write_bytes(b"outside")
+        link = self.approved / "dirlink"
+        link.symlink_to(outside, target_is_directory=True)
+        self.kwargs["candidate"]["output_path"] = link / "data"
+        self.assert_blocked(self._run(), "EVIDENCE_PATH_OUTSIDE_ROOT")
+
+    def test_duplicate_assertion_and_unknown_inputs_are_rejected(self):
+        plan = json.loads(self.plan.read_text())
+        plan["assertion_ids"] = ["assertion-1", "assertion-1"]
+        self.plan.write_bytes(encoded(plan))
+        self.kwargs["trusted_plan_sha256"] = digest(self.plan.read_bytes())
+        self.assert_blocked(self._run(), "PLAN_INVALID")
+
+    def test_bad_types_do_not_crash(self):
+        self.kwargs["approved_roots"] = 1
+        self.assert_blocked(self._run(), "EVIDENCE_PATH_OUTSIDE_ROOT")
+        self.kwargs["accepted_baseline"] = {"skill_id": []}
+        self.assert_blocked(self._run(), "BASELINE_ACCEPTANCE_MISSING")
 
     def test_missing_independent_baseline_acceptance_blocks(self):
         self.kwargs["accepted_baseline"] = None

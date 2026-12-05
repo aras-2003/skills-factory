@@ -39,6 +39,23 @@ For example, record infrastructure deferrals with `--status NOT_RUN --execution-
 
 An assisted run cannot be recorded as PASS.
 
+## Imported update consistency preflight
+
+`scripts/eval/external_update_evaluation.py` provides an offline, one-case
+`preflight_imported_update(...)` for preliminary byte and binding checks. It is
+not a U2 evaluator. The caller supplies approved local roots and separate trusted
+pins for the plan, grades, and a baseline decision document. The document must
+match the caller's exact supplied baseline tuple. File paths are read under these
+roots using descriptor-relative, no-follow opens; the caller must control the
+roots and the trust inputs. A `PREFLIGHT_PASSED` result only means the checks in
+this function matched and always reports `NOT_EVALUATED`, `NOT_AUTHORIZED`, no
+report and no delta. Pins do not establish the author or authority of a decision,
+independence of a grader, valid intake, source or artifact lineage, receipt
+schema, actual execution, package identity, or runtime acceptance. Those checks
+are required separately before a real comparison and remain unimplemented here.
+The plan and grade documents are private preflight inputs, not replacements for
+existing receipts, v1 reports, or release manifests.
+
 ## Evaluation Report v1 weakness gates
 
 A `weakness:N` gate identifies the Nth high or critical weakness, counted after
