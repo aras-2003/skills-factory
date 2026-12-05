@@ -46,8 +46,10 @@ An assisted run cannot be recorded as PASS.
 not a U2 evaluator. The caller supplies approved local roots and separate trusted
 pins for the plan, grades, and a baseline decision document. The document must
 match the caller's exact supplied baseline tuple. File paths are read under these
-roots using descriptor-relative, no-follow opens; the caller must control the
-roots and the trust inputs. A `PREFLIGHT_PASSED` result only means the checks in
+roots using descriptor-relative, no-follow opens and rejects files with multiple
+hardlinks; the caller must control the roots and trust inputs. Concurrent changes
+to regular files or their link counts cannot be completely excluded; use a trusted,
+quiescent evidence directory and treat hashes as the bytes actually read. A `PREFLIGHT_PASSED` result only means the checks in
 this function matched and always reports `NOT_EVALUATED`, `NOT_AUTHORIZED`, no
 report and no delta. Pins do not establish the author or authority of a decision,
 independence of a grader, valid intake, source or artifact lineage, receipt

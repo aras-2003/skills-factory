@@ -17,7 +17,7 @@ _MAX_BYTES = 5 * 1024 * 1024
 _HEX256 = re.compile(r"[0-9a-f]{64}\Z")
 _HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 _BASE_FIELDS = ("skill_id", "local_source_sha", "component_version", "component_sha256",
-                "manifest_sha256", "intake_receipt_sha256", "channel", "decision_reference")
+                "manifest_sha256", "intake_receipt_sha256", "channel", "decision_reference", "decision")
 
 
 class _Blocked(Exception):
@@ -68,7 +68,7 @@ def _read(path: Any, roots: Any) -> bytes:
                 file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 try:
                     info = os.fstat(file_fd)
-                    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > _MAX_BYTES:
                         raise _Blocked("EVIDENCE_INVALID_FILE")
                     chunks = []
                     remaining = _MAX_BYTES + 1
@@ -116,8 +116,10 @@ def _text(value: Any) -> bool:
 def _validate_baseline(accepted: Any, roots: Any) -> None:
     if not isinstance(accepted, dict):
         raise _Blocked("BASELINE_ACCEPTANCE_MISSING")
-    if any(not _text(accepted.get(field)) for field in _BASE_FIELDS):
+    if any(not _text(accepted.get(field)) for field in _BASE_FIELDS if field != "decision"):
         raise _Blocked("BASELINE_ACCEPTANCE_MISSING")
+    if accepted.get("decision") != "ACCEPTED":
+        raise _Blocked("BASELINE_DECISION_NOT_ACCEPTED")
     if not _HEX40.fullmatch(accepted["local_source_sha"]) or any(
         not _HEX256.fullmatch(accepted[field]) for field in ("component_sha256", "manifest_sha256", "intake_receipt_sha256")
     ):
@@ -129,6 +131,8 @@ def _validate_baseline(accepted: Any, roots: Any) -> None:
     if _hash(data) != pin:
         raise _Blocked("BASELINE_DECISION_DIGEST_MISMATCH")
     decision = _json(data)
+    if decision.get("decision") != "ACCEPTED":
+        raise _Blocked("BASELINE_DECISION_NOT_ACCEPTED")
     if any(decision.get(field) != accepted[field] for field in _BASE_FIELDS):
         raise _Blocked("BASELINE_DECISION_IDENTITY_MISMATCH")
 
@@ -172,7 +176,7 @@ def _side(side: Any, pins: Any, plan_pin: Any, roots: Any) -> dict:
         if (grade.get("plan_sha256") != plan_pin or grade.get("case_id") != plan["case_id"]
                 or grade.get("receipt_sha256") != _hash(receipt_data) or grade.get("output_sha256") != _hash(output_data)
                 or assertion not in plan["assertion_ids"] or assertion in seen
-                or isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1):
+                or isinstance(value, bool) or not isinstance(value, (int, float)) or value not in (0, 0.5, 1)):
             raise _Blocked("GRADE_BINDING_INVALID")
         seen.add(assertion)
     if seen != set(plan["assertion_ids"]):

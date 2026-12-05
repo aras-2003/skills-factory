@@ -60,7 +60,7 @@ class ImportedUpdatePreflightTests(unittest.TestCase):
             "skill_id": "synthetic-skill", "local_source_sha": "a" * 40,
             "component_version": "1.0.0", "component_sha256": "b" * 64,
             "manifest_sha256": "c" * 64, "intake_receipt_sha256": "d" * 64,
-            "channel": "synthetic", "decision_reference": "synthetic-decision",
+            "channel": "synthetic", "decision_reference": "synthetic-decision", "decision": "ACCEPTED",
         }
         self.owner_decision = self._write("baseline-owner-decision.json", encoded(self.accepted_baseline))
         self.accepted_baseline["owner_decision_path"] = self.owner_decision
@@ -170,6 +170,60 @@ class ImportedUpdatePreflightTests(unittest.TestCase):
         self.assert_blocked(self._run(), "EVIDENCE_PATH_OUTSIDE_ROOT")
         self.kwargs["accepted_baseline"] = {"skill_id": []}
         self.assert_blocked(self._run(), "BASELINE_ACCEPTANCE_MISSING")
+
+    def test_v1_grade_values_are_accepted_by_preflight(self):
+        for value in (0, 0.5, 1):
+            with self.subTest(value=value):
+                grade = json.loads(self.grade.read_text())
+                grade["grade"] = value
+                self.grade.write_bytes(encoded(grade))
+                pin = digest(self.grade.read_bytes())
+                self.kwargs["trusted_grade_sha256s"] = {"baseline": [pin], "candidate": [pin]}
+                result = self._run()
+                self.assertEqual("PREFLIGHT_PASSED", result["status"])
+                self.assertEqual("NOT_AUTHORIZED", result["authorization_state"])
+                self.assertEqual("NOT_EVALUATED", result["evaluation_status"])
+
+    def test_caller_must_also_supply_accepted_baseline_status(self):
+        for status in ("REJECTED", "UNKNOWN", None):
+            with self.subTest(status=status):
+                self.kwargs["accepted_baseline"]["decision"] = status
+                self.assert_blocked(self._run(), "BASELINE_DECISION_NOT_ACCEPTED")
+
+    def test_fractional_grade_outside_v1_enum_is_rejected(self):
+        grade = json.loads(self.grade.read_text())
+        grade["grade"] = 0.3
+        self.grade.write_bytes(encoded(grade))
+        pin = digest(self.grade.read_bytes())
+        self.kwargs["trusted_grade_sha256s"] = {"baseline": [pin], "candidate": [pin]}
+        self.assert_blocked(self._run(), "GRADE_BINDING_INVALID")
+
+    def test_rejected_or_missing_decision_is_not_accepted(self):
+        for status in ("REJECTED", "UNKNOWN", None):
+            with self.subTest(status=status):
+                decision = json.loads(self.owner_decision.read_text())
+                if status is None:
+                    decision.pop("decision", None)
+                else:
+                    decision["decision"] = status
+                self.owner_decision.write_bytes(encoded(decision))
+                self.kwargs["accepted_baseline"]["owner_decision_sha256"] = digest(self.owner_decision.read_bytes())
+                self.assert_blocked(self._run(), "BASELINE_DECISION_NOT_ACCEPTED")
+
+    def test_hardlink_does_not_read_external_inode(self):
+        outside = self.root / "external-hardlink-target"
+        outside.write_bytes(b"outside")
+        link = self.approved / "external-hardlink"
+        os.link(outside, link)
+        self.kwargs["candidate"]["output_path"] = link
+        external_stat = outside.stat()
+        real_read = os.read
+        def tracked_read(fd, size):
+            info = os.fstat(fd)
+            self.assertNotEqual((external_stat.st_dev, external_stat.st_ino), (info.st_dev, info.st_ino))
+            return real_read(fd, size)
+        with mock.patch("os.read", side_effect=tracked_read):
+            self.assert_blocked(self._run(), "EVIDENCE_INVALID_FILE")
 
     def test_missing_independent_baseline_acceptance_blocks(self):
         self.kwargs["accepted_baseline"] = None
