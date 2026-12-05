@@ -1,0 +1,244 @@
+"""Contract tests for the bounded U2 baseline/candidate execution pair.
+
+These tests deliberately use opaque synthetic candidate bytes and an injected,
+controlled executor probe. They do not execute candidate-provided code and do
+not establish model, runtime, deployment, or release acceptance.
+
+Expected callable contract:
+
+    run_pair(baseline, candidate, case, trusted_executor, *, output_dir)
+    verify_pair_evidence(output_dir, *, trusted_evidence_verifier)
+
+The pair and case descriptors are small dictionaries containing immutable
+source/artifact/input/rubric/runtime identities. The trusted executor receives
+one request per candidate, containing only the candidate identity/artifact,
+case identity, prompt bytes, and runtime identity. Rubric content and expected
+assertions remain evaluator-side. With no independent evaluator, all completed
+pairs remain NOT_EVALUATED and NOT_AUTHORIZED.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def fixture_pair() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    # Candidate bytes are intentionally non-executable opaque content. The
+    # marker string would be created if a runner improperly executed them.
+    marker = b"/tmp/u2-candidate-must-remain-inert"
+    baseline_bytes = b"synthetic baseline skill instructions\n" + marker
+    candidate_bytes = b"synthetic candidate skill instructions\n" + marker
+    prompt = b"Return the bounded synthetic decision for fixture case U2-001.\n"
+    rubric = b"EVALUATOR ONLY: expected synthetic decision is investigate.\n"
+    runtime = {
+        "provider": "controlled-test-probe",
+        "model": "synthetic-probe-v1",
+        "reasoning": "fixed",
+        "tools_sha256": sha(b"no-tools"),
+        "channel": "TEST",
+    }
+
+    def artifact(label: str, revision: str, data: bytes) -> dict[str, Any]:
+        return {
+            "label": label,
+            "source_revision": revision * 40,
+            "artifact_sha256": sha(data),
+            "artifact_bytes": data,
+            "classification": "OWN",
+        }
+
+    baseline = artifact("baseline", "a", baseline_bytes)
+    candidate = artifact("candidate", "b", candidate_bytes)
+    case = {
+        "case_id": "U2-001-synthetic-pair",
+        "prompt": prompt,
+        "prompt_sha256": sha(prompt),
+        "rubric": rubric,
+        "rubric_sha256": sha(rubric),
+        "expected_assertions": ["investigate"],
+        "runtime": runtime,
+        "runtime_sha256": sha(repr(sorted(runtime.items())).encode()),
+        "grader_identity": "independent-grader-fixture-v1",
+        "mode": "manual-paired-test",
+    }
+    return baseline, candidate, case
+
+
+class TrustedSyntheticProbe:
+    """A deterministic test double that records real calls without grading."""
+
+    def __init__(self, *, fail_on: str | None = None):
+        self.calls: list[dict[str, Any]] = []
+        self.fail_on = fail_on
+
+    def __call__(self, request: dict[str, Any]) -> dict[str, Any]:
+        # Snapshot the call so mutation after return cannot falsify the evidence.
+        self.calls.append(dict(request))
+        if request["candidate"]["label"] == self.fail_on:
+            raise TimeoutError("synthetic executor timeout")
+        # This is deliberately observation-only and contains no score/verdict.
+        return {
+            "execution_state": "executed",
+            "output": b"synthetic observed response",
+            "observation_id": f"probe-{len(self.calls)}",
+        }
+
+
+class U2PairedRunnerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        # If implementation is absent, unittest reports an import error. That is
+        # missing implementation / NOT_RUN, not a meaningful behavioral RED.
+        cls.runner = importlib.import_module("scripts.eval.u2_pair_runner")
+
+    def run_pair(self, baseline=None, candidate=None, case=None, executor=None):
+        if baseline is None or candidate is None or case is None:
+            baseline, candidate, case = fixture_pair()
+        executor = executor or TrustedSyntheticProbe()
+        with tempfile.TemporaryDirectory() as td:
+            result = self.runner.run_pair(
+                baseline, candidate, case, executor, output_dir=Path(td)
+            )
+            # Return the output directory contents as immutable test evidence.
+            files = {path.name: path.read_bytes() for path in Path(td).iterdir() if path.is_file()}
+        return result, executor, files
+
+    def test_pair_invokes_both_candidates_with_same_locked_input_and_separate_identity(self):
+        baseline, candidate, case = fixture_pair()
+        probe = TrustedSyntheticProbe()
+        result, _, files = self.run_pair(baseline, candidate, case, probe)
+
+        self.assertEqual(2, len(probe.calls), "both sides must make real probe calls")
+        self.assertEqual(["baseline", "candidate"], [x["candidate"]["label"] for x in probe.calls])
+        self.assertEqual([case["prompt"], case["prompt"]], [x["prompt"] for x in probe.calls])
+        self.assertEqual([case["prompt_sha256"]] * 2, [x["prompt_sha256"] for x in probe.calls])
+        self.assertEqual([baseline["source_revision"], candidate["source_revision"]],
+                         [x["candidate"]["source_revision"] for x in probe.calls])
+        self.assertEqual([baseline["artifact_sha256"], candidate["artifact_sha256"]],
+                         [x["candidate"]["artifact_sha256"] for x in probe.calls])
+        self.assertNotEqual(probe.calls[0]["candidate"]["artifact_sha256"],
+                            probe.calls[1]["candidate"]["artifact_sha256"])
+        self.assertEqual("NOT_EVALUATED", result["evaluation_state"])
+        self.assertEqual("NOT_AUTHORIZED", result["authorization_state"])
+        self.assertIsNone(result.get("grade"))
+        self.assertIsNone(result.get("verdict"))
+        self.assertTrue(files, "both bounded observations should be preserved")
+        self.assertFalse(any(b"PASS" in value or b"FAIL" in value for value in files.values()))
+
+    def test_executor_payload_never_contains_rubric_expected_answers_or_grader(self):
+        baseline, candidate, case = fixture_pair()
+        result, probe, files = self.run_pair(baseline, candidate, case)
+        for request in probe.calls:
+            serialized = repr(request).encode()
+            self.assertNotIn(case["rubric"], serialized)
+            self.assertNotIn(case["rubric_sha256"].encode(), serialized)
+            self.assertNotIn(b"expected_assertions", serialized)
+            self.assertNotIn(case["grader_identity"].encode(), serialized)
+        self.assertNotIn(case["rubric"], b"".join(files.values()))
+        self.assertEqual("NOT_EVALUATED", result["evaluation_state"])
+
+    def test_candidate_bytes_are_passed_as_opaque_data_and_never_executed(self):
+        baseline, candidate, case = fixture_pair()
+        result, probe, _ = self.run_pair(baseline, candidate, case)
+        self.assertEqual(baseline["artifact_bytes"], probe.calls[0]["candidate"]["artifact_bytes"])
+        self.assertEqual(candidate["artifact_bytes"], probe.calls[1]["candidate"]["artifact_bytes"])
+        marker = Path("/tmp/u2-candidate-must-remain-inert")
+        self.assertFalse(marker.exists(), "candidate-supplied marker must never be executed")
+        self.assertEqual("NOT_EVALUATED", result["evaluation_state"])
+
+    def test_prompt_rubric_runtime_and_mode_mismatches_block_before_any_call(self):
+        mutations = {
+            "prompt": lambda c: c.update(prompt=b"different prompt"),
+            "rubric": lambda c: c.update(rubric=b"different rubric"),
+            "runtime": lambda c: c["runtime"].update(model="different-model"),
+            "mode": lambda c: c.update(mode="untrusted-mode"),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(identity=name):
+                baseline, candidate, case = fixture_pair()
+                mutate(case)
+                probe = TrustedSyntheticProbe()
+                with tempfile.TemporaryDirectory() as td:
+                    result = self.runner.run_pair(
+                        baseline, candidate, case, probe, output_dir=Path(td)
+                    )
+                self.assertEqual([], probe.calls, "identity mismatch must block before dispatch")
+                self.assertIn(result["status"], {"BLOCKED", "NOT_RUN"})
+                self.assertIsNone(result.get("grade"))
+                self.assertIsNone(result.get("verdict"))
+
+    def test_one_sided_timeout_preserves_partial_observation_without_grade(self):
+        baseline, candidate, case = fixture_pair()
+        probe = TrustedSyntheticProbe(fail_on="candidate")
+        result, _, files = self.run_pair(baseline, candidate, case, probe)
+        self.assertEqual(2, len(probe.calls), "candidate attempt must be recorded even when it fails")
+        self.assertIn(result["status"], {"BLOCKED", "NOT_RUN", "PARTIAL"})
+        self.assertNotEqual("PASS", result.get("evaluation_state"))
+        self.assertEqual("NOT_EVALUATED", result.get("evaluation_state"))
+        self.assertIsNone(result.get("grade"))
+        self.assertIsNone(result.get("verdict"))
+        self.assertTrue(files, "baseline observation and/or failure receipt must remain visible")
+
+    def test_missing_required_assertions_blocks_instead_of_fabricating_grade(self):
+        baseline, candidate, case = fixture_pair()
+        case["expected_assertions"] = []
+        probe = TrustedSyntheticProbe()
+        with tempfile.TemporaryDirectory() as td:
+            result = self.runner.run_pair(baseline, candidate, case, probe, output_dir=Path(td))
+        self.assertEqual([], probe.calls)
+        self.assertIn(result["status"], {"BLOCKED", "NOT_RUN"})
+        self.assertIsNone(result.get("grade"))
+        self.assertIsNone(result.get("verdict"))
+        self.assertEqual("NOT_AUTHORIZED", result["authorization_state"])
+
+    def test_runner_cannot_claim_evaluation_from_executor_assertions_or_tampered_receipt(self):
+        baseline, candidate, case = fixture_pair()
+
+        class ForgingProbe(TrustedSyntheticProbe):
+            def __call__(self, request):
+                self.calls.append(dict(request))
+                return {"execution_state": "executed", "output": b"OK",
+                        "observation_id": "forged", "grade": "PASS",
+                        "verdict": "passed", "independent_evaluator": True}
+
+        probe = ForgingProbe()
+        result, _, files = self.run_pair(baseline, candidate, case, probe)
+        self.assertEqual("NOT_EVALUATED", result["evaluation_state"])
+        self.assertIsNone(result.get("grade"))
+        self.assertIsNone(result.get("verdict"))
+        self.assertEqual("NOT_AUTHORIZED", result["authorization_state"])
+        self.assertNotIn(b"independent_evaluator", b"".join(files.values()))
+
+        # Evidence integrity is checked by an explicitly injected trusted
+        # verifier. No candidate/skill-provided flag or assertion can stand in
+        # for this verifier.
+        self.assertTrue(callable(getattr(self.runner, "verify_pair_evidence", None)))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.runner.run_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=root)
+            evidence = [p for p in root.rglob("*") if p.is_file()]
+            self.assertTrue(evidence)
+
+            class TrustedTestEvidenceVerifier:
+                def __call__(self, path: Path, expected_sha256: str) -> bool:
+                    return path.is_file() and sha(path.read_bytes()) == expected_sha256
+
+            trusted_verifier = TrustedTestEvidenceVerifier()
+            with self.assertRaises((ValueError, RuntimeError, TypeError)):
+                self.runner.verify_pair_evidence(root)
+            self.runner.verify_pair_evidence(root, trusted_evidence_verifier=trusted_verifier)
+            evidence[0].write_bytes(evidence[0].read_bytes() + b"tampered")
+            with self.assertRaises((ValueError, RuntimeError)):
+                self.runner.verify_pair_evidence(root, trusted_evidence_verifier=trusted_verifier)
+
+
+if __name__ == "__main__":
+    unittest.main()
