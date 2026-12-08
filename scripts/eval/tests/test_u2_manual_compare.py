@@ -168,6 +168,27 @@ class ManualCompareIntegrationTests(unittest.TestCase):
         self.assertIn("REGRESSION", result["reasons"])
         self.assert_never_authorized(result)
 
+    def test_failed_required_baseline_cannot_pass_even_when_candidate_passes(self):
+        original = self.manual.synthetic_backend
+        def baseline_fails(request):
+            response = original(request)
+            if request["candidate"]["label"] == "baseline":
+                response = dict(response, output=b"missing required response")
+            return response
+        with mock.patch.object(self.manual, "synthetic_backend", side_effect=baseline_fails):
+            result, _ = self.run_job(self.job())
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertIn("REQUIRED_ASSERTION_FAILED", result["reasons"])
+
+    def test_blocked_job_writes_sanitized_missing_evidence_report(self):
+        job = self.job()
+        job["plan"].pop("grader_identity")
+        job["plan_sha256"] = digest(job["plan"])
+        result, evidence = self.run_job(job)
+        persisted = json.loads((evidence / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(result, persisted)
+        self.assertIn("EVALUATOR_MISSING", persisted["reasons"])
+
     def test_missing_evaluator_is_not_scorable(self):
         job = self.job()
         job["plan"].pop("grader_identity")
