@@ -156,7 +156,9 @@ def _external(record: dict, evidence: Any, pins: Any, local: dict[str, tuple[byt
     source = receipt.get("source")
     if not isinstance(source, dict) or source.get("source_digest") != _hash(archive):
         raise _Blocked("UPSTREAM_ARCHIVE_MISMATCH")
-    files, modes = intake.inventory_zip_with_modes(archive, subdir=source.get("subdir"))
+    # GitHub's zipball wraps repository paths in one generated root directory.
+    # Use the same parser and root normalization as the existing fetcher.
+    files, modes = intake.inventory_zip_with_modes(archive, subdir=source.get("subdir"), strip_github_root=True)
     update._validate_snapshot(receipt, source, files)
     if not modes or set(modes) != set(files) or any(mode is None for mode in modes.values()):
         raise _Blocked("UPSTREAM_MODE_UNKNOWN")
@@ -263,10 +265,17 @@ def verify_lineage(snapshot_root: Path, revision: str, root_source: str, externa
     READY means only the selected source graph matched the supplied trusted pins.
     The caller must separately authenticate those pins, perform complete impact,
     runtime/behavioral, license/security decision and release gates.
+
+    ``snapshot_inventory_sha256`` covers all files checked by ``_snapshot``:
+    a path-sorted list of ``{path, mode, sha256}``, with mode as the Git file
+    permission integer and sha256 of the Git blob bytes, encoded with the
+    existing intake ``canonical_digest`` convention. It is not a package digest
+    or a claim that the snapshot was executed.
     """
     result: dict[str, Any] = {"status": "BLOCKED", "reasons": [], "sources": [],
                               "authority": "CALLER_ATTESTED", "authorization_state": "NOT_AUTHORIZED",
-                              "consumer_impact": "UNKNOWN", "runtime": "NOT_RUN", "lineage": []}
+                              "consumer_impact": "UNKNOWN", "runtime": "NOT_RUN", "lineage": [],
+                              "source_revision": None, "root_source": None, "snapshot_inventory_sha256": None}
     try:
         root_source = _safe_path(root_source)
         if not isinstance(external_evidence, dict) or not isinstance(trusted_evidence_pins, dict):
@@ -322,6 +331,12 @@ def verify_lineage(snapshot_root: Path, revision: str, root_source: str, externa
             row.get("classification") == "UNKNOWN" or row.get("verification", {}).get("state") != "VERIFIED"
             for row in registry["records"]
         ) else "NOT_EVALUATED"
+        result["source_revision"] = revision
+        result["root_source"] = root_source
+        result["snapshot_inventory_sha256"] = intake.canonical_digest([
+            {"path": path, "mode": mode, "sha256": _hash(data)}
+            for path, (data, mode) in sorted(snapshot.items())
+        ])
         result["status"] = "READY"
     except _Blocked as exc:
         result["reasons"].append(str(exc))
