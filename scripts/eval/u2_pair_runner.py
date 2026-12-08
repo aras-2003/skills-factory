@@ -5,7 +5,9 @@ evidence or authorize releases.  The caller must independently verify inputs,
 executor identity and output directory, and must not supply untrusted code as
 the callable.  In particular a hash supplied alongside bytes proves consistency,
 not approval, origin, execution by a backend, or isolation.  It deliberately
-provides no command-line or subprocess interface.
+provides no command-line or subprocess interface. A synchronous executor can
+hang indefinitely: the host must enforce a deadline and termination outside this
+process. Without host execution control, actual runtime integration is blocked.
 """
 from __future__ import annotations
 
@@ -47,7 +49,7 @@ def _validate_artifact(artifact: Any, label: str) -> bool:
     return (isinstance(revision, str) and bool(_HEX40.fullmatch(revision))
             and isinstance(digest, str) and bool(_HEX64.fullmatch(digest))
             and isinstance(data, bytes) and 0 < len(data) <= _MAX_ARTIFACT and _sha(data) == digest
-            and artifact.get("classification") in {"OWN", "IMPORTED", "EXTENDED", "COMPOSED"})
+            and isinstance(artifact.get("classification"), str) and artifact.get("classification") in {"OWN", "IMPORTED", "EXTENDED", "COMPOSED"})
 
 
 def _validate_case(case: Any) -> bool:
@@ -59,7 +61,8 @@ def _validate_case(case: Any) -> bool:
             and isinstance(rubric, bytes) and 0 < len(rubric) <= _MAX_PROMPT
             and _sha(prompt) == case.get("prompt_sha256") and _sha(rubric) == case.get("rubric_sha256")
             and isinstance(assertions, list) and assertions and all(_known(x) for x in assertions)
-            and _known(case.get("grader_identity")) and isinstance(runtime, dict)):
+            and _known(case.get("grader_identity")) and isinstance(case.get("grader_sha256"), str)
+            and _HEX64.fullmatch(case["grader_sha256"]) and isinstance(runtime, dict)):
         return False
     if set(runtime) != {"provider", "model", "reasoning", "tools_sha256", "channel"}:
         return False
@@ -87,32 +90,62 @@ def _write_once(directory: Path, name: str, data: bytes) -> None:
         os.close(directory_fd)
 
 
-def run_pair(baseline: Any, candidate: Any, case: Any, trusted_executor: Callable, *, output_dir: Path) -> dict[str, Any]:
-    """Record two observations; a completed pair remains unevaluated.
+def _plan_digest(case: dict[str, Any]) -> str:
+    """Digest the caller-pinned plan; this does not authenticate the plan."""
+    plan = {"schema_version": 1, **{key: case[key] for key in (
+        "case_id", "mode", "prompt_sha256", "rubric_sha256", "expected_assertions",
+        "grader_identity", "grader_sha256", "runtime_sha256")}}
+    return _sha(json.dumps(plan, sort_keys=True, ensure_ascii=False,
+                           separators=(",", ":")).encode("utf-8"))
 
-    Supplied executor is a trusted caller capability, not a sandbox. Its return
-    cannot prove that the claimed backend ran. The output directory must be a
-    private, trusted, quiescent directory; this function refuses overwrite.
+
+def run_pair(baseline: Any, candidate: Any, case: Any, trusted_executor: Callable, *,
+             output_dir: Path, trusted_plan_sha256: str | None = None) -> dict[str, Any]:
+    """Record observations only. The caller must pin the plan independently.
+
+    This callable has no timeout or cancellation. Actual integration requires
+    host-enforced termination; an executor claim is not runtime attestation.
+    Inputs and the output directory must be trusted and quiescent during setup.
     """
-    if not callable(trusted_executor) or not _validate_artifact(baseline, "baseline") or not _validate_artifact(candidate, "candidate") or not _validate_case(case):
+    try:
+        if (not callable(trusted_executor) or not _validate_artifact(baseline, "baseline")
+                or not _validate_artifact(candidate, "candidate") or not _validate_case(case)):
+            return _blocked("INVALID_INPUT_OR_EXECUTOR")
+        if not isinstance(trusted_plan_sha256, str) or not _HEX64.fullmatch(trusted_plan_sha256):
+            return _blocked("TRUSTED_PLAN_PIN_REQUIRED")
+        # Freeze independent validated copies before either callback may run.
+        sides = tuple({key: item[key] for key in ("label", "source_revision", "artifact_sha256",
+                                                   "artifact_bytes", "classification")}
+                      for item in (baseline, candidate))
+        frozen = {key: case[key] for key in ("case_id", "mode", "prompt", "prompt_sha256",
+                  "rubric", "rubric_sha256", "grader_identity", "grader_sha256", "runtime_sha256")}
+        frozen["expected_assertions"] = list(case["expected_assertions"])
+        frozen["runtime"] = dict(case["runtime"])
+        if (not _validate_case(frozen) or not all(_validate_artifact(item, item["label"]) for item in sides)
+                or _plan_digest(frozen) != trusted_plan_sha256):
+            return _blocked("PLAN_OR_FROZEN_INPUT_MISMATCH")
+    except (TypeError, ValueError, KeyError, RecursionError):
         return _blocked("INVALID_INPUT_OR_EXECUTOR")
     if not isinstance(output_dir, Path):
         return _blocked("INVALID_OUTPUT_DIRECTORY")
     try:
         if output_dir.is_symlink() or not output_dir.is_dir() or any(output_dir.iterdir()):
             return _blocked("OUTPUT_DIRECTORY_NOT_EMPTY_OR_UNSAFE")
-        # Exclusive reservation ensures a partial or completed attempt is never
-        # silently re-executed or overwritten.
         _write_once(output_dir, "reservation.json", b'{"state":"RESERVED"}\n')
         hashes: dict[str, str] = {}
-        for item, name in zip((baseline, candidate), _FILES):
-            # Never forward arbitrary descriptor fields or private grader data.
-            request = {"candidate": {key: item[key] for key in
-                       ("label", "source_revision", "artifact_sha256", "artifact_bytes", "classification")},
-                       "case_id": case["case_id"], "prompt": case["prompt"],
-                       "prompt_sha256": case["prompt_sha256"], "runtime": dict(case["runtime"])}
+        delivered: dict[str, str] = {}
+        for item, name in zip(sides, _FILES):
+            # Never forward private evaluator data. Keep a second copy to detect
+            # callback mutation; it cannot establish what a backend consumed.
+            expected = {"candidate": dict(item), "case_id": frozen["case_id"],
+                        "prompt": frozen["prompt"], "prompt_sha256": frozen["prompt_sha256"],
+                        "runtime": dict(frozen["runtime"])}
+            request = {**expected, "candidate": dict(item), "runtime": dict(frozen["runtime"])}
+            delivered[item["label"]] = _sha(request["prompt"])
             try:
                 response = trusted_executor(request)
+                if request != expected:
+                    return _blocked("EXECUTOR_MUTATED_REQUEST", status="PARTIAL")
                 if (not isinstance(response, dict) or response.get("execution_state") != "executed"
                         or not isinstance(response.get("output"), bytes) or len(response["output"]) > _MAX_OUTPUT):
                     return _blocked("EXECUTOR_OBSERVATION_INVALID", status="PARTIAL")
@@ -123,23 +156,26 @@ def run_pair(baseline: Any, candidate: Any, case: Any, trusted_executor: Callabl
             hashes[name] = _sha(data)
         manifest = {"schema_version": 1, "files": hashes, "evaluation_state": "NOT_EVALUATED",
                     "authorization_state": "NOT_AUTHORIZED", "runtime_attestation": "UNKNOWN",
-                    "case_id": case["case_id"], "prompt_sha256": case["prompt_sha256"],
-                    "runtime_sha256": case["runtime_sha256"],
+                    "case_id": frozen["case_id"], "prompt_sha256": frozen["prompt_sha256"],
+                    "runtime_sha256": frozen["runtime_sha256"], "evaluation_plan_sha256": trusted_plan_sha256,
+                    "delivered_prompt_sha256": delivered,
                     "artifacts": {item["label"]: {"source_revision": item["source_revision"],
-                                  "artifact_sha256": item["artifact_sha256"]}
-                                  for item in (baseline, candidate)}}
+                                  "artifact_sha256": item["artifact_sha256"]} for item in sides}}
         _write_once(output_dir, "manifest.json", (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode())
         return {**_blocked("INDEPENDENT_EVALUATION_REQUIRED"), "status": "OBSERVATIONS_RECORDED"}
     except (OSError, ValueError, TypeError):
         return _blocked("EVIDENCE_WRITE_FAILED")
 
 
-def verify_pair_evidence(output_dir: Path, *, trusted_evidence_verifier: Callable[[Path, str], bool]) -> dict[str, str]:
+def verify_pair_evidence(output_dir: Path, *, trusted_evidence_verifier: Callable[[Path, str], bool],
+                         trusted_plan_sha256: str | None = None) -> dict[str, str]:
     """Check local file consistency with an explicit caller-supplied verifier.
 
     The manifest and verifier are not authenticated by this helper.  Callers
     requiring provenance must independently pin and authenticate them.
     """
+    if (not isinstance(trusted_plan_sha256, str) or not _HEX64.fullmatch(trusted_plan_sha256)):
+        raise ValueError("trusted plan pin required")
     if not callable(trusted_evidence_verifier) or not isinstance(output_dir, Path) or output_dir.is_symlink() or not output_dir.is_dir():
         raise ValueError("trusted verifier and private evidence directory required")
     try:
@@ -163,11 +199,17 @@ def verify_pair_evidence(output_dir: Path, *, trusted_evidence_verifier: Callabl
         manifest = json.loads(manifest_path.read_bytes(), object_pairs_hook=unique)
         if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
                 or set(manifest) != {"schema_version", "files", "evaluation_state", "authorization_state",
-                                     "runtime_attestation", "case_id", "prompt_sha256", "runtime_sha256", "artifacts"}
+                                     "runtime_attestation", "case_id", "prompt_sha256", "runtime_sha256", "artifacts",
+                                     "evaluation_plan_sha256", "delivered_prompt_sha256"}
                 or manifest.get("evaluation_state") != "NOT_EVALUATED"
                 or manifest.get("authorization_state") != "NOT_AUTHORIZED"
-                or manifest.get("runtime_attestation") != "UNKNOWN"):
+                or manifest.get("runtime_attestation") != "UNKNOWN"
+                or manifest.get("evaluation_plan_sha256") != trusted_plan_sha256):
             raise ValueError("invalid manifest")
+        delivered = manifest.get("delivered_prompt_sha256")
+        if (not isinstance(delivered, dict) or set(delivered) != {"baseline", "candidate"}
+                or any(digest != manifest.get("prompt_sha256") for digest in delivered.values())):
+            raise ValueError("invalid delivered prompts")
         artifacts = manifest.get("artifacts")
         if (not _known(manifest.get("case_id")) or not isinstance(manifest.get("prompt_sha256"), str)
                 or not _HEX64.fullmatch(manifest["prompt_sha256"])
@@ -187,7 +229,8 @@ def verify_pair_evidence(output_dir: Path, *, trusted_evidence_verifier: Callabl
             path = output_dir / name
             info = path.lstat()
             if (not isinstance(digest, str) or not _HEX64.fullmatch(digest) or not stat.S_ISREG(info.st_mode)
-                    or info.st_nlink != 1 or info.st_size > _MAX_OUTPUT or trusted_evidence_verifier(path, digest) is not True):
+                    or info.st_nlink != 1 or info.st_size > _MAX_OUTPUT or _sha(path.read_bytes()) != digest
+                    or trusted_evidence_verifier(path, digest) is not True):
                 raise ValueError("evidence mismatch")
     except (OSError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ValueError("invalid evidence") from exc

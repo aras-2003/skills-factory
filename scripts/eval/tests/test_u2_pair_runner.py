@@ -6,8 +6,8 @@ not establish model, runtime, deployment, or release acceptance.
 
 Expected callable contract:
 
-    run_pair(baseline, candidate, case, trusted_executor, *, output_dir)
-    verify_pair_evidence(output_dir, *, trusted_evidence_verifier)
+    run_pair(baseline, candidate, case, trusted_executor, *, output_dir, trusted_plan_sha256)
+    verify_pair_evidence(output_dir, *, trusted_evidence_verifier, trusted_plan_sha256)
 
 The pair and case descriptors are small dictionaries containing immutable
 source/artifact/input/rubric/runtime identities. The trusted executor receives
@@ -68,9 +68,18 @@ def fixture_pair() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         "runtime": runtime,
         "runtime_sha256": sha(json.dumps(runtime, sort_keys=True, separators=(",", ":")).encode()),
         "grader_identity": "independent-grader-fixture-v1",
+        "grader_sha256": sha(b"synthetic pinned grader"),
         "mode": "manual-paired-test",
     }
     return baseline, candidate, case
+
+
+def plan_sha256(case):
+    fields = ("case_id", "mode", "prompt_sha256", "rubric_sha256", "expected_assertions",
+              "grader_identity", "grader_sha256", "runtime_sha256")
+    plan = {"schema_version": 1, **{key: case[key] for key in fields}}
+    return sha(json.dumps(plan, sort_keys=True, ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8"))
 
 
 class TrustedSyntheticProbe:
@@ -100,12 +109,16 @@ class U2PairedRunnerTests(unittest.TestCase):
         # missing implementation / NOT_RUN, not a meaningful behavioral RED.
         cls.runner = importlib.import_module("scripts.eval.u2_pair_runner")
 
+    def invoke_pair(self, baseline, candidate, case, executor, *, output_dir):
+        return self.runner.run_pair(baseline, candidate, case, executor, output_dir=output_dir,
+                                    trusted_plan_sha256=plan_sha256(case))
+
     def run_pair(self, baseline=None, candidate=None, case=None, executor=None):
         if baseline is None or candidate is None or case is None:
             baseline, candidate, case = fixture_pair()
         executor = executor or TrustedSyntheticProbe()
         with tempfile.TemporaryDirectory() as td:
-            result = self.runner.run_pair(
+            result = self.invoke_pair(
                 baseline, candidate, case, executor, output_dir=Path(td)
             )
             # Return the output directory contents as immutable test evidence.
@@ -175,7 +188,7 @@ class U2PairedRunnerTests(unittest.TestCase):
                 mutate(case)
                 probe = TrustedSyntheticProbe()
                 with tempfile.TemporaryDirectory() as td:
-                    result = self.runner.run_pair(
+                    result = self.invoke_pair(
                         baseline, candidate, case, probe, output_dir=Path(td)
                     )
                 self.assertEqual([], probe.calls, "identity mismatch must block before dispatch")
@@ -200,7 +213,7 @@ class U2PairedRunnerTests(unittest.TestCase):
         case["expected_assertions"] = []
         probe = TrustedSyntheticProbe()
         with tempfile.TemporaryDirectory() as td:
-            result = self.runner.run_pair(baseline, candidate, case, probe, output_dir=Path(td))
+            result = self.invoke_pair(baseline, candidate, case, probe, output_dir=Path(td))
         self.assertEqual([], probe.calls)
         self.assertIn(result["status"], {"BLOCKED", "NOT_RUN"})
         self.assertIsNone(result.get("grade"))
@@ -213,22 +226,73 @@ class U2PairedRunnerTests(unittest.TestCase):
                 baseline, candidate, case = fixture_pair()
                 candidate.pop(field)
                 probe = TrustedSyntheticProbe()
-                result = self.runner.run_pair(baseline, candidate, case, probe, output_dir=Path(td))
+                result = self.invoke_pair(baseline, candidate, case, probe, output_dir=Path(td))
                 self.assertEqual("BLOCKED", result["status"])
                 self.assertEqual([], probe.calls)
         baseline, candidate, case = fixture_pair()
         with tempfile.TemporaryDirectory() as td:
-            result = self.runner.run_pair(baseline, candidate, case, None, output_dir=Path(td))
+            result = self.invoke_pair(baseline, candidate, case, None, output_dir=Path(td))
             self.assertEqual("BLOCKED", result["status"])
+
+    def test_bad_classification_type_is_blocked_without_dispatch(self):
+        baseline, candidate, case = fixture_pair()
+        candidate["classification"] = []
+        probe = TrustedSyntheticProbe()
+        with tempfile.TemporaryDirectory() as td:
+            result = self.invoke_pair(baseline, candidate, case, probe, output_dir=Path(td))
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertEqual([], probe.calls)
+
+    def test_frozen_inputs_survive_callable_mutating_caller_objects(self):
+        baseline, candidate, case = fixture_pair()
+        original_prompt = case["prompt"]
+        original_candidate_sha = candidate["artifact_sha256"]
+        original_runtime = dict(case["runtime"])
+
+        class MutatingProbe(TrustedSyntheticProbe):
+            def __call__(self, request):
+                result = super().__call__(request)
+                if len(self.calls) == 1:
+                    case["prompt"] = b"different prompt"
+                    case["runtime"]["model"] = "different-model"
+                    candidate["artifact_bytes"] = b"different artifact"
+                    candidate["artifact_sha256"] = sha(candidate["artifact_bytes"])
+                return result
+
+        probe = MutatingProbe()
+        with tempfile.TemporaryDirectory() as td:
+            result = self.invoke_pair(baseline, candidate, case, probe, output_dir=Path(td))
+            manifest = json.loads((Path(td) / "manifest.json").read_bytes())
+        self.assertEqual("OBSERVATIONS_RECORDED", result["status"])
+        self.assertEqual([original_prompt, original_prompt], [call["prompt"] for call in probe.calls])
+        self.assertEqual(original_runtime, probe.calls[1]["runtime"])
+        self.assertEqual(original_candidate_sha, probe.calls[1]["candidate"]["artifact_sha256"])
+        self.assertEqual(sha(original_prompt), manifest["prompt_sha256"])
+        self.assertEqual(original_candidate_sha, manifest["artifacts"]["candidate"]["artifact_sha256"])
+
+    def test_manifest_binds_evaluation_plan_without_disclosing_its_contents(self):
+        baseline, candidate, first = fixture_pair()
+        second = dict(first, rubric=b"different private rubric", grader_identity="different-grader")
+        second["rubric_sha256"] = sha(second["rubric"])
+        manifests = []
+        for case in (first, second):
+            with tempfile.TemporaryDirectory() as td:
+                result = self.invoke_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=Path(td))
+                self.assertEqual("OBSERVATIONS_RECORDED", result["status"])
+                contents = (Path(td) / "manifest.json").read_bytes()
+                self.assertNotIn(case["rubric"], contents)
+                self.assertNotIn(case["grader_identity"].encode(), contents)
+                manifests.append(json.loads(contents))
+        self.assertNotEqual(manifests[0]["evaluation_plan_sha256"], manifests[1]["evaluation_plan_sha256"])
 
     def test_existing_attempt_is_never_overwritten_or_executed_again(self):
         baseline, candidate, case = fixture_pair()
         probe = TrustedSyntheticProbe()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            first = self.runner.run_pair(baseline, candidate, case, probe, output_dir=root)
+            first = self.invoke_pair(baseline, candidate, case, probe, output_dir=root)
             prior = {p.name: p.read_bytes() for p in root.iterdir()}
-            second = self.runner.run_pair(baseline, candidate, case, probe, output_dir=root)
+            second = self.invoke_pair(baseline, candidate, case, probe, output_dir=root)
             self.assertEqual("OBSERVATIONS_RECORDED", first["status"])
             self.assertEqual("BLOCKED", second["status"])
             self.assertEqual(2, len(probe.calls))
@@ -240,11 +304,51 @@ class U2PairedRunnerTests(unittest.TestCase):
         _, probe, _ = self.run_pair(baseline, candidate, case)
         self.assertNotIn("arbitrary", probe.calls[1]["candidate"])
 
+    def test_missing_and_wrong_plan_pin_block_without_dispatch(self):
+        baseline, candidate, case = fixture_pair()
+        for pin in (None, "0" * 64):
+            with self.subTest(pin=pin), tempfile.TemporaryDirectory() as td:
+                probe = TrustedSyntheticProbe()
+                result = self.runner.run_pair(baseline, candidate, case, probe, output_dir=Path(td),
+                                              trusted_plan_sha256=pin)
+                self.assertEqual("BLOCKED", result["status"])
+                self.assertEqual([], probe.calls)
+                self.assertEqual([], list(Path(td).iterdir()))
+
+    def test_evidence_verification_requires_matching_trusted_plan(self):
+        baseline, candidate, case = fixture_pair()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.invoke_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=root)
+            for pin in (None, "0" * 64):
+                with self.assertRaises(ValueError):
+                    self.runner.verify_pair_evidence(root, trusted_evidence_verifier=lambda p, d: True,
+                                                     trusted_plan_sha256=pin)
+            self.assertEqual("CONSISTENT_NOT_AUTHENTICATED", self.runner.verify_pair_evidence(
+                root, trusted_evidence_verifier=lambda p, d: True,
+                trusted_plan_sha256=plan_sha256(case))["status"])
+
+    def test_executor_mutating_request_cannot_complete_pair(self):
+        baseline, candidate, case = fixture_pair()
+        def mutate(request):
+            request["prompt"] = b"mutated"
+            return {"execution_state": "executed", "output": b"observation"}
+        result, _, files = self.run_pair(baseline, candidate, case, mutate)
+        self.assertEqual("PARTIAL", result["status"])
+        self.assertNotIn("manifest.json", files)
+
+    def test_invalid_grader_digest_blocks(self):
+        baseline, candidate, case = fixture_pair()
+        case["grader_sha256"] = "bad"
+        result, probe, _ = self.run_pair(baseline, candidate, case)
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertEqual([], probe.calls)
+
     def test_self_consistent_rewritten_manifest_is_not_authentication(self):
         baseline, candidate, case = fixture_pair()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            self.runner.run_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=root)
+            self.invoke_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=root)
             output = root / "candidate.output"
             output.write_bytes(b"rewritten synthetic observation")
             manifest_path = root / "manifest.json"
@@ -252,7 +356,7 @@ class U2PairedRunnerTests(unittest.TestCase):
             manifest["files"][output.name] = sha(output.read_bytes())
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             verifier = lambda path, digest: sha(path.read_bytes()) == digest
-            checked = self.runner.verify_pair_evidence(root, trusted_evidence_verifier=verifier)
+            checked = self.runner.verify_pair_evidence(root, trusted_evidence_verifier=verifier, trusted_plan_sha256=plan_sha256(case))
             self.assertEqual("CONSISTENT_NOT_AUTHENTICATED", checked["status"])
             self.assertEqual("NOT_EVALUATED", checked["evaluation_state"])
             self.assertEqual("NOT_AUTHORIZED", checked["authorization_state"])
@@ -261,12 +365,12 @@ class U2PairedRunnerTests(unittest.TestCase):
         baseline, candidate, case = fixture_pair()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            self.runner.run_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=root)
+            self.invoke_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=root)
             manifest_path = root / "manifest.json"
             data = manifest_path.read_text(encoding="utf-8")
             manifest_path.write_text(data.replace('{', '{"schema_version":1,', 1), encoding="utf-8")
             with self.assertRaises(ValueError):
-                self.runner.verify_pair_evidence(root, trusted_evidence_verifier=lambda p, d: True)
+                self.runner.verify_pair_evidence(root, trusted_evidence_verifier=lambda p, d: True, trusted_plan_sha256=plan_sha256(case))
 
     def test_runner_cannot_claim_evaluation_from_executor_assertions_or_tampered_receipt(self):
         baseline, candidate, case = fixture_pair()
@@ -292,7 +396,7 @@ class U2PairedRunnerTests(unittest.TestCase):
         self.assertTrue(callable(getattr(self.runner, "verify_pair_evidence", None)))
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            self.runner.run_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=root)
+            self.invoke_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=root)
             evidence = [p for p in root.rglob("*") if p.is_file()]
             self.assertTrue(evidence)
 
@@ -303,10 +407,10 @@ class U2PairedRunnerTests(unittest.TestCase):
             trusted_verifier = TrustedTestEvidenceVerifier()
             with self.assertRaises((ValueError, RuntimeError, TypeError)):
                 self.runner.verify_pair_evidence(root)
-            self.runner.verify_pair_evidence(root, trusted_evidence_verifier=trusted_verifier)
+            self.runner.verify_pair_evidence(root, trusted_evidence_verifier=trusted_verifier, trusted_plan_sha256=plan_sha256(case))
             evidence[0].write_bytes(evidence[0].read_bytes() + b"tampered")
             with self.assertRaises((ValueError, RuntimeError)):
-                self.runner.verify_pair_evidence(root, trusted_evidence_verifier=trusted_verifier)
+                self.runner.verify_pair_evidence(root, trusted_evidence_verifier=trusted_verifier, trusted_plan_sha256=plan_sha256(case))
 
 
 if __name__ == "__main__":
