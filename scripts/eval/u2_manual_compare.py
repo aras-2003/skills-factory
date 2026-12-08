@@ -19,6 +19,23 @@ from typing import Any
 from scripts.eval import assertions, evaluation_report, u2_pair_runner
 from scripts.security import external_skill_intake, u2_lineage
 
+_LINEAGE_REASONS = frozenset({
+    "ADAPTATION_CHANGE_MISMATCH", "ADAPTATION_EVIDENCE_MISSING", "ADAPTATION_IDENTITY_MISMATCH",
+    "ADAPTATION_MODE_UNREVIEWED", "ADAPTATION_REVIEW_MISSING", "EVIDENCE_PIN_MISMATCH",
+    "EXTERNAL_EVIDENCE_INVALID", "EXTERNAL_EVIDENCE_MISSING", "IMPORTED_CONTENT_MISMATCH",
+    "INTAKE_REVIEW_NOT_APPROVED", "LICENSE_EVIDENCE_MISMATCH", "LICENSE_EVIDENCE_MISSING",
+    "LICENSE_UNVERIFIED", "LINEAGE_CYCLE", "LINEAGE_SOURCE_MISMATCH", "LINEAGE_SOURCE_MISSING",
+    "LINEAGE_UNVERIFIED", "REGISTRY_IDENTITY_MISMATCH", "REGISTRY_PIN_MISMATCH", "REGISTRY_SCHEMA_MISMATCH",
+    "SECURITY_REVIEW_BLOCKED", "SECURITY_SCAN_BLOCKED", "SOURCE_GIT_UNAVAILABLE", "SOURCE_PATH_INVALID",
+    "SOURCE_REVISION_INVALID", "SOURCE_REVISION_MISMATCH", "SOURCE_ROOT_INVALID", "SOURCE_TREE_INCOMPLETE",
+    "SOURCE_TREE_INVALID", "SOURCE_TREE_MISMATCH", "UPSTREAM_ARCHIVE_MISMATCH", "UPSTREAM_LINEAGE_MISMATCH",
+    "UPSTREAM_MODE_UNKNOWN", "UPSTREAM_SKILL_AMBIGUOUS", "LINEAGE_EVIDENCE_INVALID",
+})
+
+
+class _LineageBlocked(ValueError):
+    pass
+
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -66,17 +83,30 @@ def _bound_record(record: Any, pin: Any, side: dict[str, Any], kind: str) -> boo
 
 def _side(value: Any, label: str) -> tuple[dict[str, Any], dict[str, Any]]:
     if not isinstance(value, dict) or set(value) != {"snapshot_root", "source_revision", "root_source", "registry_sha256", "external_evidence", "external_evidence_pins"}:
-        raise ValueError("invalid side")
-    root = Path(value["snapshot_root"])
+        raise _LineageBlocked(f"{label.upper()}_LINEAGE_SOURCE_INPUT_INVALID")
+    try:
+        root = Path(value["snapshot_root"])
+    except (ValueError, TypeError):
+        raise _LineageBlocked(f"{label.upper()}_LINEAGE_SOURCE_INPUT_INVALID") from None
+    try:
+        external = _decode_external(value["external_evidence"])
+    except (ValueError, TypeError, binascii.Error):
+        raise _LineageBlocked(f"{label.upper()}_LINEAGE_EXTERNAL_EVIDENCE_INVALID") from None
     lineage = u2_lineage.verify_lineage(root, value["source_revision"], value["root_source"],
-                                       _decode_external(value["external_evidence"]),
+                                       external,
                                        trusted_registry_sha256=value["registry_sha256"],
                                        trusted_evidence_pins=value["external_evidence_pins"])
     if lineage["status"] != "READY":
-        raise ValueError("lineage blocked")
+        reasons = lineage.get("reasons", [])
+        reason = reasons[0] if isinstance(reasons, list) and reasons and reasons[0] in _LINEAGE_REASONS else "UNKNOWN"
+        raise _LineageBlocked(f"{label.upper()}_LINEAGE_{reason}")
     # Revalidate and derive bytes from the same commit, rather than accepting
     # artifact bytes, classifications, hashes or scores supplied by the caller.
-    snapshot = u2_lineage._snapshot(root, value["source_revision"])
+    try:
+        snapshot = u2_lineage._snapshot(root, value["source_revision"])
+    except u2_lineage._Blocked as exc:
+        reason = str(exc)
+        raise _LineageBlocked(f"{label.upper()}_LINEAGE_{reason if reason in _LINEAGE_REASONS else 'UNKNOWN'}") from None
     data = snapshot[value["root_source"]][0]
     row = next(item for item in lineage["lineage"] if item["source"] == value["root_source"])
     if _sha(data) != row["source_sha256"]:
@@ -159,7 +189,12 @@ def _report(side: dict[str, Any], case: dict[str, Any], checks: list[dict], outp
 def _run_job(job: Any, *, evidence_dir: Path) -> dict[str, Any]:
     if not isinstance(job, dict) or job.get("backend") != "synthetic-inert-v1":
         return _blocked("BACKEND_UNAVAILABLE")
-    if not isinstance(evidence_dir, Path) or evidence_dir.is_symlink() or not evidence_dir.is_dir() or any(evidence_dir.iterdir()):
+    try:
+        safe_directory = (isinstance(evidence_dir, Path) and not evidence_dir.is_symlink()
+                          and evidence_dir.is_dir() and not any(evidence_dir.iterdir()))
+    except OSError:
+        safe_directory = False
+    if not safe_directory:
         return _blocked("EVIDENCE_DIRECTORY_UNSAFE")
     try:
         if job.get("schema_version") != 1:
@@ -206,6 +241,8 @@ def _run_job(job: Any, *, evidence_dir: Path) -> dict[str, Any]:
                   "candidate_assertions": candidate_grades}
         _write(evidence_dir, "report.json", result)
         return result
+    except _LineageBlocked as exc:
+        return _blocked(str(exc))
     except (OSError, ValueError, TypeError, KeyError, UnicodeError, binascii.Error, StopIteration, RecursionError):
         return _blocked("INPUT_EVIDENCE_OR_REPORT_INVALID")
 
@@ -240,6 +277,12 @@ def main(argv: list[str] | None = None) -> int:
         result = run_job(job, evidence_dir=args.evidence_dir)
     except (OSError, ValueError, UnicodeError):
         result = _blocked("JOB_INVALID")
+        try:
+            if (args.evidence_dir.is_dir() and not args.evidence_dir.is_symlink()
+                    and not any(args.evidence_dir.iterdir())):
+                _write(args.evidence_dir, "report.json", result)
+        except (OSError, ValueError):
+            pass
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "COMPARED_SYNTHETIC" else 1
 

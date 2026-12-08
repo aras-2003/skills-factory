@@ -241,6 +241,55 @@ class ManualCompareIntegrationTests(unittest.TestCase):
         self.assert_never_authorized(report)
         self.assertEqual("COMPARED_SYNTHETIC", report["status"])
 
+    def test_cli_invalid_or_missing_job_writes_blocked_report(self):
+        invalid = self.root / "invalid-job.json"
+        invalid.write_text("{invalid", encoding="utf-8")
+        for index, path in enumerate((invalid, self.root / "missing-job.json")):
+            with self.subTest(path=path.name):
+                evidence = self.root / f"bad-cli-{index}"
+                evidence.mkdir()
+                process = subprocess.run([sys.executable, "-m", "scripts.eval.u2_manual_compare", "run", "--job", str(path),
+                                          "--evidence-dir", str(evidence)], text=True, capture_output=True, check=False)
+                self.assertNotEqual(0, process.returncode)
+                report = json.loads((evidence / "report.json").read_text(encoding="utf-8"))
+                self.assertEqual("BLOCKED", report["status"])
+                self.assertIn("JOB_INVALID", report["reasons"])
+                self.assertNotIn(str(path), json.dumps(report))
+
+    def test_lineage_error_identifies_side_and_missing_pin_without_private_values(self):
+        source = "skills/demo/imported/SKILL.md"
+        for side in ("baseline", "candidate"):
+            with self.subTest(side=side):
+                job = self.job("imported")
+                job[side]["external_evidence_pins"][source]["receipt_sha256"] = "0" * 64
+                result, evidence = self.run_job(job)
+                self.assertEqual("BLOCKED", result["status"])
+                self.assertIn(f"{side.upper()}_LINEAGE_EVIDENCE_PIN_MISMATCH", result["reasons"])
+                self.assertEqual(result, json.loads((evidence / "report.json").read_text(encoding="utf-8")))
+                self.assertNotIn(str(self.root), json.dumps(result))
+
+    def test_unreadable_evidence_directory_fails_closed(self):
+        evidence = self.root / "unreadable-evidence"
+        evidence.mkdir()
+        original = Path.iterdir
+        def guarded(path):
+            if path == evidence:
+                raise PermissionError("private path should not appear")
+            return original(path)
+        with mock.patch.object(Path, "iterdir", guarded):
+            result = self.manual.run_job(self.job(), evidence_dir=evidence)
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertIn("EVIDENCE_DIRECTORY_UNSAFE", result["reasons"])
+        self.assertNotIn(str(evidence), json.dumps(result))
+
+    def test_unrecognized_lineage_reason_is_not_disclosed(self):
+        from scripts.security import u2_lineage
+        private_reason = "private path /sensitive/example"
+        with mock.patch.object(u2_lineage, "verify_lineage", return_value={"status": "BLOCKED", "reasons": [private_reason]}):
+            result, _ = self.run_job(self.job())
+        self.assertIn("BASELINE_LINEAGE_UNKNOWN", result["reasons"])
+        self.assertNotIn(private_reason, json.dumps(result))
+
     def test_no_real_backend_means_blocked_not_simulated_success(self):
         job = self.job()
         job["backend"] = "real-authenticated-runtime"
