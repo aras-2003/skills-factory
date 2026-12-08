@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,7 +66,7 @@ def fixture_pair() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         "rubric_sha256": sha(rubric),
         "expected_assertions": ["investigate"],
         "runtime": runtime,
-        "runtime_sha256": sha(repr(sorted(runtime.items())).encode()),
+        "runtime_sha256": sha(json.dumps(runtime, sort_keys=True, separators=(",", ":")).encode()),
         "grader_identity": "independent-grader-fixture-v1",
         "mode": "manual-paired-test",
     }
@@ -132,6 +133,10 @@ class U2PairedRunnerTests(unittest.TestCase):
         self.assertIsNone(result.get("verdict"))
         self.assertTrue(files, "both bounded observations should be preserved")
         self.assertFalse(any(b"PASS" in value or b"FAIL" in value for value in files.values()))
+        manifest = json.loads(files["manifest.json"])
+        self.assertEqual(case["prompt_sha256"], manifest["prompt_sha256"])
+        self.assertEqual(baseline["source_revision"], manifest["artifacts"]["baseline"]["source_revision"])
+        self.assertEqual(candidate["artifact_sha256"], manifest["artifacts"]["candidate"]["artifact_sha256"])
 
     def test_executor_payload_never_contains_rubric_expected_answers_or_grader(self):
         baseline, candidate, case = fixture_pair()
@@ -147,12 +152,15 @@ class U2PairedRunnerTests(unittest.TestCase):
 
     def test_candidate_bytes_are_passed_as_opaque_data_and_never_executed(self):
         baseline, candidate, case = fixture_pair()
-        result, probe, _ = self.run_pair(baseline, candidate, case)
-        self.assertEqual(baseline["artifact_bytes"], probe.calls[0]["candidate"]["artifact_bytes"])
-        self.assertEqual(candidate["artifact_bytes"], probe.calls[1]["candidate"]["artifact_bytes"])
-        marker = Path("/tmp/u2-candidate-must-remain-inert")
-        self.assertFalse(marker.exists(), "candidate-supplied marker must never be executed")
-        self.assertEqual("NOT_EVALUATED", result["evaluation_state"])
+        with tempfile.TemporaryDirectory() as td:
+            marker = Path(td) / "candidate-must-remain-inert"
+            candidate["artifact_bytes"] = f"touch {marker}".encode()
+            candidate["artifact_sha256"] = sha(candidate["artifact_bytes"])
+            result, probe, _ = self.run_pair(baseline, candidate, case)
+            self.assertEqual(baseline["artifact_bytes"], probe.calls[0]["candidate"]["artifact_bytes"])
+            self.assertEqual(candidate["artifact_bytes"], probe.calls[1]["candidate"]["artifact_bytes"])
+            self.assertFalse(marker.exists(), "candidate-supplied marker must never be executed")
+            self.assertEqual("NOT_EVALUATED", result["evaluation_state"])
 
     def test_prompt_rubric_runtime_and_mode_mismatches_block_before_any_call(self):
         mutations = {
@@ -198,6 +206,67 @@ class U2PairedRunnerTests(unittest.TestCase):
         self.assertIsNone(result.get("grade"))
         self.assertIsNone(result.get("verdict"))
         self.assertEqual("NOT_AUTHORIZED", result["authorization_state"])
+
+    def test_bad_identity_and_missing_executor_never_dispatch(self):
+        for field in ("source_revision", "artifact_sha256", "artifact_bytes"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as td:
+                baseline, candidate, case = fixture_pair()
+                candidate.pop(field)
+                probe = TrustedSyntheticProbe()
+                result = self.runner.run_pair(baseline, candidate, case, probe, output_dir=Path(td))
+                self.assertEqual("BLOCKED", result["status"])
+                self.assertEqual([], probe.calls)
+        baseline, candidate, case = fixture_pair()
+        with tempfile.TemporaryDirectory() as td:
+            result = self.runner.run_pair(baseline, candidate, case, None, output_dir=Path(td))
+            self.assertEqual("BLOCKED", result["status"])
+
+    def test_existing_attempt_is_never_overwritten_or_executed_again(self):
+        baseline, candidate, case = fixture_pair()
+        probe = TrustedSyntheticProbe()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            first = self.runner.run_pair(baseline, candidate, case, probe, output_dir=root)
+            prior = {p.name: p.read_bytes() for p in root.iterdir()}
+            second = self.runner.run_pair(baseline, candidate, case, probe, output_dir=root)
+            self.assertEqual("OBSERVATIONS_RECORDED", first["status"])
+            self.assertEqual("BLOCKED", second["status"])
+            self.assertEqual(2, len(probe.calls))
+            self.assertEqual(prior, {p.name: p.read_bytes() for p in root.iterdir()})
+
+    def test_untrusted_descriptor_fields_are_not_forwarded(self):
+        baseline, candidate, case = fixture_pair()
+        candidate["arbitrary"] = "MUST-NOT-BE-SENT"
+        _, probe, _ = self.run_pair(baseline, candidate, case)
+        self.assertNotIn("arbitrary", probe.calls[1]["candidate"])
+
+    def test_self_consistent_rewritten_manifest_is_not_authentication(self):
+        baseline, candidate, case = fixture_pair()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.runner.run_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=root)
+            output = root / "candidate.output"
+            output.write_bytes(b"rewritten synthetic observation")
+            manifest_path = root / "manifest.json"
+            manifest = json.loads(manifest_path.read_bytes())
+            manifest["files"][output.name] = sha(output.read_bytes())
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            verifier = lambda path, digest: sha(path.read_bytes()) == digest
+            checked = self.runner.verify_pair_evidence(root, trusted_evidence_verifier=verifier)
+            self.assertEqual("CONSISTENT_NOT_AUTHENTICATED", checked["status"])
+            self.assertEqual("NOT_EVALUATED", checked["evaluation_state"])
+            self.assertEqual("NOT_AUTHORIZED", checked["authorization_state"])
+
+    def test_duplicate_manifest_key_is_rejected(self):
+        baseline, candidate, case = fixture_pair()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.runner.run_pair(baseline, candidate, case, TrustedSyntheticProbe(), output_dir=root)
+            manifest_path = root / "manifest.json"
+            data = manifest_path.read_text(encoding="utf-8")
+            manifest_path.write_text(data.replace('{', '{"schema_version":1,', 1), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.runner.verify_pair_evidence(root, trusted_evidence_verifier=lambda p, d: True)
 
     def test_runner_cannot_claim_evaluation_from_executor_assertions_or_tampered_receipt(self):
         baseline, candidate, case = fixture_pair()
