@@ -55,14 +55,16 @@ tests. Pins establish consistency with supplied evidence, not its authenticity.
 Calculate each canonical object hash using the repository's existing
 `scripts.security.external_skill_intake.canonical_digest(object)`. Receipt
 hashes are SHA-256 of exact file bytes. Receipt paths are single filenames under
-`evidence_root`, not absolute paths, symlinks or `..`; files are bounded to 5 MiB.
+`evidence_root`, not absolute paths, symlinks or `..`; files must be nonempty
+and are bounded to 5 MiB.
 The plan fixes the case inputs, fixtures, rubrics, grader, evaluation profile,
 runtime and assertion identities. Every submission repeats the same case hashes
 and the exact plan hash. Each assertion grade is `0`, `0.5` or `1`; importance
 is `1`, `2` or `4`. Empty/missing cases, evidence, unknown runtime, different
-runtime or changed pins prevent a comparable result. Any observed assertion
-regression, a required failure, or a rejected or missing license/security decision
-blocks review.
+runtime or changed pins prevent a comparable result. Each case must have at
+least one required assertion. Any observed assertion regression, a failed
+required or blocking assertion, or a rejected or missing license/security
+decision blocks review.
 An uncalibrated profile cannot produce a comparable final score.
 
 Review records, the runtime, cases and individual grades are statements by the

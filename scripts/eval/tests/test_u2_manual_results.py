@@ -14,7 +14,7 @@ class ManualResultsSuite(unittest.TestCase):
             cwd=ROOT, text=True, capture_output=True, timeout=180, check=False,
         )
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertIn("Ran 12 tests", result.stderr)
+        self.assertIn("Ran 15 tests", result.stderr)
         self.assertNotIn("skipped", result.stderr)
 
 

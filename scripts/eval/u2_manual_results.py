@@ -86,7 +86,10 @@ def _plan(job: dict[str, Any]) -> dict[str, Any]:
                     or type(row["importance"]) is not int or row["importance"] not in {1, 2, 4}):
                 raise ValueError
             ids.add(row["id"])
-        if not any(row["required"] for row in assertions):
+        # A case without a required assertion cannot substantiate a PASS: an
+        # empty `all(...)` would otherwise evaluate to True.
+        if not all(any(row["case_id"] == case_id and row["required"] for row in assertions)
+                   for case_id in case_ids):
             raise ValueError
         evaluation_report._profile_contract(plan["profile"])
         if (not isinstance(plan["evalset"], dict) or set(plan["evalset"]) != {"id", "version"}
@@ -118,12 +121,12 @@ def _read_receipt(root: Path, ref: Any) -> tuple[str, bytes]:
             fd = os.open(ref["path"], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=root_fd)
             with os.fdopen(fd, "rb") as stream:
                 info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > _MAX_EVIDENCE:
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= _MAX_EVIDENCE:
                     raise ValueError
                 data = stream.read(_MAX_EVIDENCE + 1)
         finally:
             os.close(root_fd)
-        if len(data) > _MAX_EVIDENCE or hashlib.sha256(data).hexdigest() != ref["sha256"]:
+        if not 0 < len(data) <= _MAX_EVIDENCE or hashlib.sha256(data).hexdigest() != ref["sha256"]:
             raise ValueError
         return ref["sha256"], data
     except (OSError, ValueError, TypeError):
@@ -191,7 +194,8 @@ def _report(label: str, side: dict[str, Any], plan: dict[str, Any], cases: dict[
     case_rows = []
     for item in plan["cases"]:
         cid = item["case_id"]
-        passed = all(grades[a["id"]] == 1 for a in plan["assertions"] if a["case_id"] == cid and a["required"])
+        passed = all(grades[a["id"]] == 1 for a in plan["assertions"]
+                     if a["case_id"] == cid and (a["required"] or a["blocking_gate"]))
         case_rows.append({"case_id": cid, "execution_state": "executed", "execution_reason": None,
                           "outcome": "passed" if passed else "failed", "evaluation_status": "PASS" if passed else "FAIL",
                           "compatibility_status": "NOT_APPLICABLE"})
@@ -204,7 +208,10 @@ def _report(label: str, side: dict[str, Any], plan: dict[str, Any], cases: dict[
               "reasoning": "Manual caller-submitted observations; identities and approval are not authenticated.",
               "assertions": assertion_rows, "cases": case_rows,
               "decision": {"blocking_gates": [f"required_failure:{item['id']}" for item in plan["assertions"]
-                                                if item["required"] and grades[item["id"]] < 1] + (extra_gates or []),
+                                                if item["required"] and grades[item["id"]] < 1]
+                                               + [f"blocking_failure:{item['id']}" for item in plan["assertions"]
+                                                  if item["blocking_gate"] and grades[item["id"]] < 1]
+                                               + (extra_gates or []),
                            "next_actions": ["Review submitted evidence and authorization independently."]}}
     report.update(evaluation_report.calculate_report(report))
     if evaluation_report.validate_report(report, root=root):
@@ -267,8 +274,10 @@ def run_job(job: Any, *, evidence_dir: Path) -> dict[str, Any]:
                             [f"regression:{assertion_id}" for assertion_id in regressed_ids])
         regression = bool(regressed_ids)
         failure = any(a["required"] and grades["candidate"][a["id"]] < 1 for a in plan["assertions"])
-        if regression or failure:
-            result = _failure("REGRESSION" if regression else "REQUIRED_ASSERTION_FAILED", blocked=True)
+        blocking_failure = any(a["blocking_gate"] and grades["candidate"][a["id"]] < 1 for a in plan["assertions"])
+        if regression or failure or blocking_failure:
+            reason = "REGRESSION" if regression else "REQUIRED_ASSERTION_FAILED" if failure else "BLOCKING_ASSERTION_FAILED"
+            result = _failure(reason, blocked=True)
         elif candidate["comparison_delta"]["value"] is None:
             result = _failure("SCORE_NOT_COMPARABLE")
         else:

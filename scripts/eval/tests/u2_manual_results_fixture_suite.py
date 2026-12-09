@@ -221,6 +221,45 @@ class ManualResultsTests(unittest.TestCase):
         report = json.loads((output / "candidate.report.json").read_text())
         self.assertEqual("REJECT", report["decision"]["status"])
 
+    def test_MAN_13_optional_blocking_gate_failure_on_both_sides(self):
+        job = self.job()
+        assertion = job["plan"]["assertions"][3]
+        assertion["required"] = False
+        assertion["blocking_gate"] = True
+        job["plan_sha256"] = digest(job["plan"])
+        for label in ("baseline", "candidate"):
+            submission = job["submissions"][label]
+            submission["plan_sha256"] = job["plan_sha256"]
+            submission["case_results"][0]["grades"][3]["grade"] = 0
+        result, output = self.run_job(job)
+        self.assert_fail_closed(result, "BLOCKING_ASSERTION_FAILED")
+        report = json.loads((output / "candidate.report.json").read_text())
+        self.assertEqual("REJECT", report["decision"]["status"])
+
+    def test_MAN_14_case_without_any_assertion_cannot_pass(self):
+        job = self.job()
+        case = copy.deepcopy(job["plan"]["cases"][0])
+        case["case_id"] = "C2"
+        job["plan"]["cases"].append(case)
+        job["plan_sha256"] = digest(job["plan"])
+        for label in ("baseline", "candidate"):
+            submission = job["submissions"][label]
+            submission["plan_sha256"] = job["plan_sha256"]
+            row = copy.deepcopy(submission["case_results"][0])
+            row["case_id"] = "C2"
+            row["grades"] = []
+            submission["case_results"].append(row)
+        result, _ = self.run_job(job)
+        self.assert_fail_closed(result, "INVALID_CONTRACT_OR_RESULTS")
+
+    def test_MAN_15_empty_receipt_is_not_evidence(self):
+        job = self.job()
+        path = self.data / "candidate.receipt"
+        path.write_bytes(b"")
+        job["submissions"]["candidate"]["case_results"][0]["evidence"][0]["sha256"] = sha(b"")
+        result, _ = self.run_job(job)
+        self.assert_fail_closed(result, "EVIDENCE_INVALID")
+
 
 if __name__ == "__main__":
     unittest.main()
