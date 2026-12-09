@@ -10,6 +10,8 @@ import hashlib
 import importlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 from scripts.eval.tests import u2_manual_compare_fixture_suite as fixtures
@@ -52,11 +54,16 @@ class ManualResultsTests(unittest.TestCase):
                    "critical_dimension_minimum": 7, "reject_below": 5}}
         plan = {"evalset": {"id": "manual-suite", "version": "1"}, "profile": profile,
                 "grader_identity": "manual-grader-v1", "grader_sha256": "a" * 64,
+                "runtime": copy.deepcopy(self.runtime),
                 "cases": [{"case_id": "C1", "input_sha256": "b" * 64,
                            "fixture_sha256": "c" * 64, "rubric_sha256": "d" * 64}],
                 "assertions": [{"id": "A1", "case_id": "C1", "dimension": "quality", "required": True,
-                                "importance": 9, "blocking_gate": False},
+                                "importance": 4, "blocking_gate": False},
                                {"id": "A2", "case_id": "C1", "dimension": "quality", "required": True,
+                                "importance": 4, "blocking_gate": False},
+                               {"id": "A3", "case_id": "C1", "dimension": "quality", "required": True,
+                                "importance": 4, "blocking_gate": False},
+                               {"id": "A4", "case_id": "C1", "dimension": "quality", "required": True,
                                 "importance": 1, "blocking_gate": False}]}
         plan_pin = digest(plan)
         accepted = {"kind": "accepted_baseline", "source_revision": src["baseline"]["source_revision"],
@@ -74,7 +81,7 @@ class ManualResultsTests(unittest.TestCase):
             job["submissions"][label] = {"source_revision": job[label]["source_revision"], "plan_sha256": plan_pin,
                 "runtime": copy.deepcopy(self.runtime), "case_results": [{"case_id": "C1", "input_sha256": "b" * 64,
                 "fixture_sha256": "c" * 64, "rubric_sha256": "d" * 64, "execution_state": "executed",
-                "grades": [{"id": "A1", "grade": 1}, {"id": "A2", "grade": 1}],
+                "grades": [{"id": f"A{i}", "grade": 1} for i in range(1, 5)],
                 "evidence": [{"path": path.name, "sha256": sha(path.read_bytes())}]}]}
         return job
 
@@ -96,6 +103,8 @@ class ManualResultsTests(unittest.TestCase):
         self.assertEqual("CALLER_ATTESTED_ONLY", result["authority"])
         self.assertEqual("UNKNOWN", result["runtime_attestation"])
         self.assertEqual("NOT_AUTHORIZED", result["authorization_state"])
+        self.assertEqual("NOT_VERIFIED", result["review_evidence_authentication"])
+        self.assertEqual(4, len(result["assertion_differences"]))
         for side in ("baseline", "candidate"):
             report = json.loads((output / f"{side}.report.json").read_text())
             self.assertEqual([], validate_report(report, root=output))
@@ -144,9 +153,13 @@ class ManualResultsTests(unittest.TestCase):
 
     def test_MAN_07_required_regression_even_with_high_score(self):
         job = self.job()
-        job["submissions"]["candidate"]["case_results"][0]["grades"][1]["grade"] = 0
-        result, _ = self.run_job(job)
+        job["submissions"]["candidate"]["case_results"][0]["grades"][3]["grade"] = 0
+        result, output = self.run_job(job)
         self.assert_fail_closed(result, "REGRESSION")
+        self.assertEqual(0, result["assertion_differences"][3]["candidate"])
+        report = json.loads((output / "candidate.report.json").read_text())
+        self.assertGreaterEqual(report["score"]["value"], 8.5)
+        self.assertNotEqual("PASS", report["decision"]["status"])
 
     def test_MAN_08_missing_or_rejected_security_license_review(self):
         for gate in ("license_decision", "security_decision"):
@@ -179,6 +192,34 @@ class ManualResultsTests(unittest.TestCase):
             else: ev["sha256"] = "0" * 64
             result, _ = self.run_job(job)
             self.assert_fail_closed(result, "EVIDENCE_INVALID")
+
+    def test_MAN_11_cli_and_invalid_job_write_report(self):
+        jobfile = self.base.root / "manual-job.json"
+        output = self.base.root / "cli-output"
+        output.mkdir()
+        jobfile.write_text(json.dumps(self.job()), encoding="utf-8")
+        command = [sys.executable, "-m", "scripts.eval.u2_manual_results", "--job", str(jobfile), "--evidence-dir", str(output)]
+        proc = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertEqual("READY_FOR_HUMAN_REVIEW", json.loads((output / "report.json").read_text())["status"])
+        bad_output = self.base.root / "bad-cli-output"
+        bad_output.mkdir()
+        jobfile.write_text("invalid json", encoding="utf-8")
+        proc = subprocess.run(command[:-1] + [str(bad_output)], capture_output=True, text=True, check=False)
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("JOB_INVALID", json.loads((bad_output / "report.json").read_text())["reasons"])
+
+    def test_MAN_12_optional_observed_regression_also_blocks(self):
+        job = self.job()
+        job["plan"]["assertions"][3]["required"] = False
+        job["plan_sha256"] = digest(job["plan"])
+        for label in ("baseline", "candidate"):
+            job["submissions"][label]["plan_sha256"] = job["plan_sha256"]
+        job["submissions"]["candidate"]["case_results"][0]["grades"][3]["grade"] = 0
+        result, output = self.run_job(job)
+        self.assert_fail_closed(result, "REGRESSION")
+        report = json.loads((output / "candidate.report.json").read_text())
+        self.assertEqual("REJECT", report["decision"]["status"])
 
 
 if __name__ == "__main__":
