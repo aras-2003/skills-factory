@@ -8,8 +8,11 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 
@@ -89,11 +92,16 @@ class TestLocalLabRollback(unittest.TestCase):
         self.assertEqual("b" * 40, before["source_revision"])
         result = self.restore()
         self.assertEqual("ACTIVATED_UNVERIFIED", result["status"])
+        self.assertEqual("CALLER_ATTESTED_ONLY", result["acceptance_authority"])
+        self.assertFalse(result["release_authorized"])
         after = api.observe_test_channel(self.channel, skill_name="sample", stale_revision="b" * 40)
         self.assertEqual("VERIFIED", after["status"])
+        self.assertEqual("TEST_LOCAL_LAB", after["channel"])
+        self.assertEqual("VERIFIED", after["previous_channel_status"])
         self.assertEqual("a" * 40, after["source_revision"])
         self.assertTrue(after["stale_pin_rejected"])
         self.assertEqual(before["stable_skill_sha256"], after["stable_skill_sha256"])
+        self.assertTrue(after["stable_skill_unchanged"])
         self.assertEqual(self.old["accepted"]["archive_sha256"], after["archive_sha256"])
         self.assertEqual(self.old["accepted"]["manifest_sha256"], after["manifest_sha256"])
         self.assertEqual("UNVERIFIED", after["other_channels"]["cloud_next"])
@@ -128,6 +136,7 @@ class TestLocalLabRollback(unittest.TestCase):
         after = api.observe_test_channel(self.channel, skill_name="sample", stale_revision="b" * 40)
         self.assertEqual("VERIFIED", after["status"])
         self.assertEqual("a" * 40, after["source_revision"])
+        self.assertIsNone(after["stable_skill_unchanged"])
 
     def test_rb04_unsafe_channel_and_stale_expected_revision_are_blocked(self):
         api = self.api()
@@ -143,6 +152,102 @@ class TestLocalLabRollback(unittest.TestCase):
                                           accepted=self.old["accepted"], expected_current=self.new["accepted"]["archive_sha256"])
         self.assertEqual("BLOCKED", result["status"])
         self.assertEqual(before, api.read_test_channel(self.channel))
+
+    def test_project_payload_digest_and_embedded_manifest(self):
+        from scripts.package.build_utils import sha256_tree
+        api = self.api()
+        files, _, manifest_bytes, _ = api._verify_artifact(self.old["archive"], self.old["manifest"], self.old["accepted"])
+        directory = self.root / "sha-tree"
+        directory.mkdir()
+        for path, data in files.items():
+            if path == "release-manifest.json":
+                continue
+            target = directory / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        self.assertEqual(self.old["accepted"]["payload_sha256"], sha256_tree(directory))
+        self.assertEqual(self.old["accepted"]["manifest_sha256"], sha(manifest_bytes))
+
+    def test_interruption_before_atomic_activation_preserves_previous_state(self):
+        api = self.api()
+        self.initialize()
+        before = api.read_test_channel(self.channel)
+        with mock.patch.object(api, "_save_state", side_effect=OSError("synthetic failure")):
+            result = self.restore()
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertEqual(before, api.read_test_channel(self.channel))
+
+    def test_concurrent_restore_is_refused_without_changing_active_state(self):
+        api = self.api()
+        self.initialize()
+        before = api.read_test_channel(self.channel)
+        with api._lock(self.channel):
+            result = self.restore()
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertEqual(before, api.read_test_channel(self.channel))
+
+    def test_write_error_after_atomic_switch_reports_unverified_active_state(self):
+        api = self.api()
+        self.initialize()
+        save = api._save_state
+        def persist_then_fail(channel, state):
+            save(channel, state)
+            raise OSError("synthetic post-switch failure")
+        with mock.patch.object(api, "_save_state", side_effect=persist_then_fail):
+            result = self.restore()
+        self.assertEqual("ACTIVATED_UNVERIFIED", result["status"])
+        self.assertEqual("PERSISTENCE_UNCERTAIN", result["reason"])
+        state = api.read_test_channel(self.channel)
+        self.assertEqual(self.old["accepted"]["archive_sha256"], state["accepted"]["archive_sha256"])
+        self.assertEqual("ACTIVATED_UNVERIFIED", state["status"])
+
+    def test_corrupted_previously_staged_package_never_activates(self):
+        api = self.api()
+        self.initialize()
+        self.restore()
+        result = api.restore_test_channel(self.channel, archive=self.new["archive"], manifest=self.new["manifest"],
+                                          accepted=self.new["accepted"], expected_current=self.old["accepted"]["archive_sha256"])
+        self.assertEqual("ACTIVATED_UNVERIFIED", result["status"])
+        before = api.read_test_channel(self.channel)
+        (self.channel / "objects" / self.old["accepted"]["archive_sha256"] / "package" / "skills/meta/sample/SKILL.md").write_text("tampered")
+        result = self.restore()
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertEqual(before, api.read_test_channel(self.channel))
+
+    def test_archive_path_traversal_is_rejected(self):
+        api = self.api()
+        self.initialize()
+        before = api.read_test_channel(self.channel)
+        fixture = lab_fixture(self.root, "traversal", "a" * 40)
+        with zipfile.ZipFile(fixture["archive"], "a") as archive:
+            archive.writestr("../outside", "not allowed")
+        fixture["accepted"]["archive_sha256"] = sha(fixture["archive"].read_bytes())
+        result = api.restore_test_channel(self.channel, archive=fixture["archive"], manifest=fixture["manifest"],
+                                         accepted=fixture["accepted"], expected_current=self.new["accepted"]["archive_sha256"])
+        self.assertEqual("BLOCKED", result["status"])
+        self.assertEqual(before, api.read_test_channel(self.channel))
+        self.assertFalse((self.root / "outside").exists())
+
+    def test_cli_initialization_restore_and_status(self):
+        def run(*arguments):
+            return subprocess.run([sys.executable, "-m", "scripts.release.u3_test_rollback", *arguments],
+                                  text=True, capture_output=True, check=False)
+        new_record, old_record = self.root / "new-record.json", self.root / "old-record.json"
+        new_record.write_text(json.dumps(self.new["accepted"]))
+        old_record.write_text(json.dumps(self.old["accepted"]))
+        common = ["--channel", str(self.channel)]
+        initial = run("init", *common, "--archive", str(self.new["archive"]), "--manifest", str(self.new["manifest"]),
+                      "--accepted", str(new_record))
+        self.assertEqual(0, initial.returncode, initial.stderr)
+        restored = run("restore", *common, "--archive", str(self.old["archive"]), "--manifest", str(self.old["manifest"]),
+                       "--accepted", str(old_record), "--expected-current", self.new["accepted"]["archive_sha256"])
+        self.assertEqual(0, restored.returncode, restored.stderr)
+        self.assertEqual("ACTIVATED_UNVERIFIED", json.loads(restored.stdout)["status"])
+        result = run("status", *common)
+        self.assertEqual(0, result.returncode, result.stderr)
+        state = json.loads(result.stdout)
+        self.assertEqual(self.old["accepted"]["archive_sha256"], state["accepted"]["archive_sha256"])
+        self.assertEqual("ACTIVATED_UNVERIFIED", state["previous_channel_status"])
 
 
 if __name__ == "__main__":
