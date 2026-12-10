@@ -90,7 +90,7 @@ def _payload_digest(files: dict[str, bytes]) -> str:
     return digest.hexdigest()
 
 
-def _verify_artifact(archive: Path, manifest: Path, accepted: Any) -> tuple[dict[str, bytes], bytes, bytes, dict[str, str]]:
+def _verify_artifact(archive: Path, manifest: Path, accepted: Any) -> tuple[dict[str, bytes], dict[str, int | None], bytes, bytes, dict[str, str]]:
     if not isinstance(accepted, dict) or set(accepted) != {"source_revision", "release_id", "channel", "payload_sha256", "archive_sha256", "manifest_sha256", "acceptance_reference"}:
         raise ValueError("invalid accepted record")
     if (not isinstance(accepted["acceptance_reference"], str) or not accepted["acceptance_reference"].strip()
@@ -104,7 +104,7 @@ def _verify_artifact(archive: Path, manifest: Path, accepted: Any) -> tuple[dict
     manifest_bytes = _regular_bytes(manifest, 1024 * 1024)
     if _sha(archive_bytes) != accepted["archive_sha256"] or _sha(manifest_bytes) != accepted["manifest_sha256"]:
         raise ValueError("artifact digest mismatch")
-    files, _ = inventory_zip_with_modes(archive_bytes)
+    files, modes = inventory_zip_with_modes(archive_bytes)
     if files.get("release-manifest.json") != manifest_bytes:
         raise ValueError("embedded manifest mismatch")
     doc = _unique_json(manifest_bytes)
@@ -114,7 +114,7 @@ def _verify_artifact(archive: Path, manifest: Path, accepted: Any) -> tuple[dict
         raise ValueError("manifest or payload mismatch")
     if not any(path.startswith("skills/") and path.endswith("/SKILL.md") for path in files):
         raise ValueError("missing skills")
-    return files, archive_bytes, manifest_bytes, dict(accepted)
+    return files, modes, archive_bytes, manifest_bytes, dict(accepted)
 
 
 def _safe_channel(channel: Path) -> bool:
@@ -139,22 +139,24 @@ def _lock(channel: Path):
         os.close(fd)
 
 
-def _write_once(path: Path, data: bytes) -> None:
+def _write_once(path: Path, data: bytes, *, mode: int = 0o600) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as stream:
         stream.write(data)
         stream.flush()
+        os.fchmod(stream.fileno(), mode)
         os.fsync(stream.fileno())
 
 
-def _stage(channel: Path, files: dict[str, bytes], archive: bytes, manifest: bytes, accepted: dict[str, str]) -> None:
+def _stage(channel: Path, files: dict[str, bytes], modes: dict[str, int | None],
+           archive: bytes, manifest: bytes, accepted: dict[str, str]) -> None:
     objects = channel / "objects"
     final = objects / accepted["archive_sha256"]
     if final.exists() or final.is_symlink():
         if not _private_directory(final) or not _private_directory(final / "package"):
             raise ValueError("unsafe stored object")
-        stored_files, _, _, _ = _verify_artifact(final / "artifact.zip", final / "manifest.json", accepted)
-        _check_package(final / "package", stored_files)
+        stored_files, stored_modes, _, _, _ = _verify_artifact(final / "artifact.zip", final / "manifest.json", accepted)
+        _check_package(final / "package", stored_files, stored_modes)
         return
     temporary = Path(tempfile.mkdtemp(prefix=".stage-", dir=objects))
     try:
@@ -165,7 +167,7 @@ def _stage(channel: Path, files: dict[str, bytes], archive: bytes, manifest: byt
         for name, data in files.items():
             target = package / name
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _write_once(target, data)
+            _write_once(target, data, mode=0o600 | ((modes[name] or 0) & 0o111))
         os.rename(temporary, final)
     finally:
         if temporary.exists():
@@ -190,7 +192,7 @@ def _save_state(channel: Path, state: dict[str, Any]) -> None:
             os.unlink(filename)
 
 
-def _check_package(package: Path, expected: dict[str, bytes]) -> None:
+def _check_package(package: Path, expected: dict[str, bytes], modes: dict[str, int | None]) -> None:
     actual = {}
     for path in package.rglob("*"):
         info = path.lstat()
@@ -198,7 +200,10 @@ def _check_package(package: Path, expected: dict[str, bytes]) -> None:
             continue
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("unsafe package member")
-        actual[path.relative_to(package).as_posix()] = _regular_bytes(path, 25 * 1024 * 1024)
+        relative = path.relative_to(package).as_posix()
+        if relative not in modes or stat.S_IMODE(info.st_mode) != 0o600 | ((modes[relative] or 0) & 0o111):
+            raise ValueError("installed file mode mismatch")
+        actual[relative] = _regular_bytes(path, 25 * 1024 * 1024)
     if actual != expected:
         raise ValueError("installed package mismatch")
 
@@ -218,9 +223,9 @@ def _read_state(channel: Path) -> dict[str, Any]:
     obj = channel / "objects" / archive_hash
     if not _private_directory(obj) or not _private_directory(obj / "package"):
         raise ValueError("unsafe stored object")
-    files, _, _, _ = _verify_artifact(obj / "artifact.zip", obj / "manifest.json", accepted)
+    files, modes, _, _, _ = _verify_artifact(obj / "artifact.zip", obj / "manifest.json", accepted)
     # Check every installed byte, including the exact file set, before use.
-    _check_package(obj / "package", files)
+    _check_package(obj / "package", files, modes)
     return state
 
 
@@ -235,12 +240,12 @@ def initialize_test_channel(channel: Path, *, archive: Path, manifest: Path, acc
     try:
         if not isinstance(channel, Path) or not _private_directory(channel.parent) or channel.exists() or channel.is_symlink():
             return _blocked("CHANNEL_NOT_NEW_OR_PRIVATE")
-        files, archive_data, manifest_data, accepted = _verify_artifact(archive, manifest, accepted)
+        files, modes, archive_data, manifest_data, accepted = _verify_artifact(archive, manifest, accepted)
         channel.mkdir(mode=0o700)
         _write_once(channel / ".test-channel", _MARKER)
         (channel / "objects").mkdir(mode=0o700)
         with _lock(channel):
-            _stage(channel, files, archive_data, manifest_data, accepted)
+            _stage(channel, files, modes, archive_data, manifest_data, accepted)
             state = {"schema_version": 1, "status": "ACTIVATED_UNVERIFIED", "accepted": accepted}
             _save_state(channel, state)
         return {**_blocked("MCP_OBSERVATION_REQUIRED"), "status": "ACTIVATED_UNVERIFIED"}
@@ -253,14 +258,14 @@ def restore_test_channel(channel: Path, *, archive: Path, manifest: Path, accept
     try:
         if not _safe_channel(channel):
             return _blocked("UNSAFE_CHANNEL")
-        files, archive_data, manifest_data, accepted = _verify_artifact(archive, manifest, accepted)
+        files, modes, archive_data, manifest_data, accepted = _verify_artifact(archive, manifest, accepted)
         with _lock(channel):
             before = _read_state(channel)
             if not isinstance(expected_current, str) or before["accepted"]["archive_sha256"] != expected_current:
                 return _blocked("CURRENT_ARTIFACT_MISMATCH")
             if expected_current == accepted["archive_sha256"]:
                 return _blocked("ALREADY_CURRENT")
-            _stage(channel, files, archive_data, manifest_data, accepted)
+            _stage(channel, files, modes, archive_data, manifest_data, accepted)
             state = {"schema_version": 1, "status": "ACTIVATED_UNVERIFIED", "accepted": accepted,
                      "previous_archive_sha256": before["accepted"]["archive_sha256"],
                      "previous_channel_status": before["status"],
@@ -316,9 +321,23 @@ async def _mcp_observe(package: Path, channel: Path, revision: str, stale_revisi
                     or "SOURCE_REVISION_MISMATCH" not in str(stale.content)):
                 raise ValueError("MCP pin check failed")
             stable_text = stable_loaded.get("instructions")
-            if not isinstance(stable_text, str):
-                raise ValueError("missing stable instructions")
-            return {"stable_skill_sha256": _sha(stable_text.encode()), "stale_pin_rejected": True,
+            references = stable_loaded.get("reference_files")
+            content_digest = stable_loaded.get("content_sha256")
+            if (not isinstance(stable_text, str) or not isinstance(references, list)
+                    or not isinstance(content_digest, str) or not _HEX64.fullmatch(content_digest)
+                    or any(not isinstance(item, dict) or set(item) != {"path", "content"}
+                           or not isinstance(item["path"], str) or not isinstance(item["content"], str)
+                           for item in references)
+                    or len({item["path"] for item in references}) != len(references)):
+                raise ValueError("invalid stable skill observation")
+            # Hash the complete returned load surface, including ordered
+            # references and the catalog's full skill-content digest. Never
+            # persist the instructions or reference contents themselves.
+            stable_surface = {"instructions": stable_text, "reference_files": references,
+                              "content_sha256": content_digest}
+            stable_bytes = json.dumps(stable_surface, sort_keys=True, ensure_ascii=False,
+                                      separators=(",", ":")).encode("utf-8")
+            return {"stable_skill_sha256": _sha(stable_bytes), "stale_pin_rejected": True,
                     "runtime_attestation": info.get("attestation_status", "unattested")}
 
 
@@ -351,7 +370,10 @@ def observe_test_channel(channel: Path, *, skill_name: str, stale_revision: str,
                                     "stable_skill_name": stable_skill_name,
                                     "stable_skill_sha256": observed["stable_skill_sha256"]}
             _save_state(channel, state)
-            return {"status": "VERIFIED", "channel": "TEST_LOCAL_LAB", "source_revision": accepted["source_revision"],
+            return {"status": "VERIFIED", "channel": "TEST_LOCAL_LAB",
+                    "observation_scope": "AD_HOC_REPOSITORY_MCP_HARNESS",
+                    "existing_deployment_restored": False,
+                    "source_revision": accepted["source_revision"],
                     "archive_sha256": accepted["archive_sha256"], "manifest_sha256": accepted["manifest_sha256"],
                     "acceptance_authority": "CALLER_ATTESTED_ONLY", "release_authorized": False,
                     "observed_at": observed_at, "skill_name": skill_name,

@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import stat
 import sys
 import tempfile
 import unittest
@@ -31,7 +32,8 @@ def payload_digest(files: dict[str, bytes]) -> str:
     return digest.hexdigest()
 
 
-def lab_fixture(root: Path, label: str, revision: str) -> dict:
+def lab_fixture(root: Path, label: str, revision: str, *, stable_reference: str | None = None,
+                executable_script: bool = False) -> dict:
     files = {
         "skills/meta/sample/SKILL.md": (
             "---\nname: sample\nmetadata:\n  version: 1.0.0\n  maturity: candidate\n---\n"
@@ -42,13 +44,23 @@ def lab_fixture(root: Path, label: str, revision: str) -> dict:
             "Stable fixture instructions.\n"
         ).encode(),
     }
+    if stable_reference is not None:
+        files["skills/meta/stable/references/guide.md"] = stable_reference.encode()
+    if executable_script:
+        files["skills/meta/sample/scripts/check.sh"] = b"#!/bin/sh\nexit 0\n"
     manifest = {"channel": "lab", "version": "1.0.0", "release_id": f"fixture-{label}",
                 "source_revision": revision, "payload_content_sha256": payload_digest(files)}
     manifest_bytes = (json.dumps(manifest, sort_keys=True) + "\n").encode()
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         for path, content in {**files, "release-manifest.json": manifest_bytes}.items():
-            archive.writestr(path, content)
+            if executable_script and path.endswith("/scripts/check.sh"):
+                info = zipfile.ZipInfo(path)
+                info.create_system = 3
+                info.external_attr = (stat.S_IFREG | 0o755) << 16
+                archive.writestr(info, content)
+            else:
+                archive.writestr(path, content)
     archive_path, manifest_path = root / f"{label}.zip", root / f"{label}.json"
     archive_path.write_bytes(output.getvalue())
     manifest_path.write_bytes(manifest_bytes)
@@ -97,6 +109,8 @@ class TestLocalLabRollback(unittest.TestCase):
         after = api.observe_test_channel(self.channel, skill_name="sample", stale_revision="b" * 40)
         self.assertEqual("VERIFIED", after["status"])
         self.assertEqual("TEST_LOCAL_LAB", after["channel"])
+        self.assertEqual("AD_HOC_REPOSITORY_MCP_HARNESS", after["observation_scope"])
+        self.assertFalse(after["existing_deployment_restored"])
         self.assertEqual("VERIFIED", after["previous_channel_status"])
         self.assertEqual("a" * 40, after["source_revision"])
         self.assertTrue(after["stale_pin_rejected"])
@@ -105,6 +119,30 @@ class TestLocalLabRollback(unittest.TestCase):
         self.assertEqual(self.old["accepted"]["archive_sha256"], after["archive_sha256"])
         self.assertEqual(self.old["accepted"]["manifest_sha256"], after["manifest_sha256"])
         self.assertEqual("UNVERIFIED", after["other_channels"]["cloud_next"])
+
+    def test_reference_file_change_is_reported_as_stable_skill_regression(self):
+        api = self.api()
+        self.old = lab_fixture(self.root, "reference-old", "a" * 40, stable_reference="old reference")
+        self.new = lab_fixture(self.root, "reference-new", "b" * 40, stable_reference="new reference")
+        self.initialize()
+        before = api.observe_test_channel(self.channel, skill_name="sample", stale_revision="a" * 40)
+        self.assertEqual("VERIFIED", before["status"])
+        self.assertEqual("ACTIVATED_UNVERIFIED", self.restore()["status"])
+        after = api.observe_test_channel(self.channel, skill_name="sample", stale_revision="b" * 40)
+        self.assertEqual("VERIFIED", after["status"])
+        self.assertFalse(after["stable_skill_unchanged"])
+        self.assertNotEqual(before["stable_skill_sha256"], after["stable_skill_sha256"])
+
+    def test_executable_mode_is_restored_and_tampering_is_rejected(self):
+        api = self.api()
+        self.old = lab_fixture(self.root, "executable-old", "a" * 40, executable_script=True)
+        self.initialize()
+        result = self.restore()
+        self.assertEqual("ACTIVATED_UNVERIFIED", result["status"])
+        target = self.channel / "objects" / self.old["accepted"]["archive_sha256"] / "package" / "skills/meta/sample/scripts/check.sh"
+        self.assertEqual(0o111, stat.S_IMODE(target.stat().st_mode) & 0o111)
+        target.chmod(0o600)
+        self.assertEqual("BLOCKED", api.read_test_channel(self.channel)["status"])
 
     def test_rb02_missing_tampered_or_unaccepted_artifact_is_rejected_without_state_change(self):
         api = self.api()
@@ -156,7 +194,7 @@ class TestLocalLabRollback(unittest.TestCase):
     def test_project_payload_digest_and_embedded_manifest(self):
         from scripts.package.build_utils import sha256_tree
         api = self.api()
-        files, _, manifest_bytes, _ = api._verify_artifact(self.old["archive"], self.old["manifest"], self.old["accepted"])
+        files, _, _, manifest_bytes, _ = api._verify_artifact(self.old["archive"], self.old["manifest"], self.old["accepted"])
         directory = self.root / "sha-tree"
         directory.mkdir()
         for path, data in files.items():
